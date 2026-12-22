@@ -3,7 +3,8 @@ import type { MigraguardConfig } from '../config.js';
 import type { Phase } from '../naming.js';
 import type { MigrationStatus } from '../db.js';
 import { createDb } from '../db.js';
-import { deriveGroupState, canAdvanceToPhase } from '../group-state.js';
+import { deriveGroupState, findIncompletePrerequisite } from '../group-state.js';
+import { definedPhasesOf, scanMigrations } from '../scanner.js';
 
 export interface AdvanceOptions {
   group: string;
@@ -42,8 +43,11 @@ export async function commandAdvance(
     const currentState = deriveGroupState(allRecords, group);
     const previousState = currentState.state;
 
-    if (!canAdvanceToPhase(currentState, phase)) {
-      const msg = `Cannot advance "${group}" to ${phase}:${status} — prerequisite phases not complete (current state: ${previousState})`;
+    const files = await scanMigrations(config);
+    const incomplete = findIncompletePrerequisite(currentState, phase, definedPhasesOf(files, group));
+
+    if (incomplete) {
+      const msg = `Cannot advance "${group}" to ${phase}:${status} — ${incomplete} is not completed (current state: ${previousState})`;
       console.error(style.red(msg));
       return { success: false, previousState, newState: previousState, error: msg };
     }

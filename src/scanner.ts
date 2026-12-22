@@ -111,3 +111,8 @@ export async function scanMigrations(config: MigraguardConfig): Promise<Migratio
   allFiles.sort((a, b) => compareSortKeys(a.parsed.sortKey, b.parsed.sortKey));
   return allFiles;
 }
+
+/** The phases a migration group has files for. */
+export function definedPhasesOf(files: MigrationFile[], groupName: string): Set<Phase> {
+  return new Set(files.flatMap((f) => (f.groupName === groupName && f.phase ? [f.phase] : [])));
+}

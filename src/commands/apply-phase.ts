@@ -2,11 +2,11 @@ import { style } from '../output.js';
 import type { MigraguardConfig } from '../config.js';
 import type { Phase } from '../naming.js';
 import { PHASE_ORDER } from '../naming.js';
-import { scanMigrations } from '../scanner.js';
+import { definedPhasesOf, scanMigrations } from '../scanner.js';
 import { checksumFile } from '../checksum.js';
 import { createDb } from '../db.js';
 import { executeSqlFile } from '../executor.js';
-import { deriveGroupState, canAdvanceToPhase } from '../group-state.js';
+import { deriveGroupState, findIncompletePrerequisite } from '../group-state.js';
 
 export interface ApplyPhaseOptions {
   group: string;
@@ -37,13 +37,15 @@ export async function commandApplyPhase(
     const allRecords = await db.getAllRecords();
     const currentState = deriveGroupState(allRecords, group);
 
-    if (!canAdvanceToPhase(currentState, phase)) {
-      const msg = `Cannot apply phase "${phase}" for "${group}" — prerequisite phases not complete (current state: ${currentState.state})`;
+    const files = await scanMigrations(config);
+    const incomplete = findIncompletePrerequisite(currentState, phase, definedPhasesOf(files, group));
+
+    if (incomplete) {
+      const msg = `Cannot apply phase "${phase}" for "${group}" — ${incomplete} is not completed (current state: ${currentState.state})`;
       console.error(style.red(msg));
       return { success: false, group, phase, error: msg };
     }
 
-    const files = await scanMigrations(config);
     const phaseNum = PHASE_ORDER[phase];
     const expectedFileName = `${group}/${phaseNum}_${phase}.sql`;
     const file = files.find((f) => f.fileName === expectedFileName);

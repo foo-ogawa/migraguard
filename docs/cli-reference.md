@@ -2,7 +2,7 @@
 
 PostgreSQL-first schema-aware deployment control — idempotent SQL migrations with CI-enforced integrity checks, expand/contract migration orchestration, schema drift detection, and unified gating across database, application, and infrastructure rollouts. MySQL and SQLite supported as secondary dialects.
 
-**Version:** 0.16.30
+**Version:** 0.16.31
 
 ## Table of Contents
 
@@ -112,7 +112,7 @@ x-agent:
 
 Apply pending migrations via native database CLI.
 
-Executes pending migrations using the database's native CLI (psql, mysql, or sqlite3). Uses advisory locks to prevent concurrent execution. Records each application attempt in the schema_migrations table.
+Executes pending migrations using the database's native CLI (psql, mysql, or sqlite3). Uses advisory locks to prevent concurrent execution. Records each application attempt in the schema_migrations table. In a migration group, backfill is never executed, switch and contract wait until every earlier phase is completed, and contract is not applied in the same run as an earlier phase; phases held back are listed with the reason.
 
 **Usage:**
 
@@ -140,7 +140,7 @@ migraguard apply --dry-run
 
 #### Exit Codes
 
-**Exit 0:** All pending migrations applied successfully (or dry-run preview completed).
+**Exit 0:** All pending migrations that can proceed were applied successfully (or dry-run preview completed).
 
 - **stdout:** format=`text`
 
@@ -761,7 +761,7 @@ x-agent:
 
 Record a phase state transition (for external executor).
 
-Updates the state of a migration group phase. Used by external executors to record phase transitions in the expand/contract workflow. Valid phases: expand, backfill, switch, contract. Valid statuses: running, completed, failed.
+Updates the state of a migration group phase. Used by external executors to record phase transitions in the expand/contract workflow. Valid phases: expand, backfill, switch, contract. Valid statuses: running, completed, failed. Every earlier phase the group has a file or a record for must be completed.
 
 **Usage:**
 
@@ -823,7 +823,7 @@ x-agent:
 
 Apply a specific phase of a migration group via native CLI.
 
-Executes the SQL file for a specific phase of a migration group using the database's native CLI (psql, mysql, or sqlite3). Valid phases: expand, backfill, switch, contract.
+Executes the SQL file for a specific phase of a migration group using the database's native CLI (psql, mysql, or sqlite3). Valid phases: expand, backfill, switch, contract. Every earlier phase the group has a file or a record for must be completed.
 
 **Usage:**
 

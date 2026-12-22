@@ -79,7 +79,7 @@ export class MigraguardDbSqlite implements MigraguardDbAdapter {
       `SELECT file_name, checksum, status, applied_at, resolved_at,
               migration_class, phase, group_name, tag
        FROM schema_migrations
-       ORDER BY applied_at ASC`,
+       ORDER BY applied_at ASC, id ASC`,
     ).all();
     return rows.map(mapRow);
   }
@@ -90,7 +90,7 @@ export class MigraguardDbSqlite implements MigraguardDbAdapter {
               migration_class, phase, group_name, tag
        FROM schema_migrations
        WHERE file_name = ?
-       ORDER BY applied_at ASC`,
+       ORDER BY applied_at ASC, id ASC`,
     ).all(fileName);
     return rows.map(mapRow);
   }

@@ -106,7 +106,7 @@ All command functions follow the same pattern: accept a `MigraguardConfig` and a
 
 ### `commandApply(config, options?): Promise<ApplyResult>`
 
-Applies pending migrations. Class B (expand/contract) backfill phases are always skipped; switch and contract phases are applied only when prerequisites are met.
+Applies pending migrations. Class B (expand/contract) backfill phases are always skipped; switch and contract phases are applied only when prerequisites are met, and contract never in the same run as an earlier phase of its group (see [How apply advances a group](expand-contract.md#how-apply-advances-a-group)).
 
 #### `ApplyOptions`
 

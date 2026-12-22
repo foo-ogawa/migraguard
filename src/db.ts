@@ -42,6 +42,17 @@ export interface MigrationRecord {
   tag: string | null;
 }
 
+/**
+ * The latest of the given records. Records with the same time (SQLite stores whole
+ * seconds) rank in the order the adapters return them, which is insertion order.
+ */
+export function latestRecordOf(records: MigrationRecord[]): MigrationRecord | undefined {
+  return records.reduce<MigrationRecord | undefined>(
+    (latest, r) => (!latest || r.appliedAt >= latest.appliedAt ? r : latest),
+    undefined,
+  );
+}
+
 export interface InsertRecordOptions {
   migrationClass?: MigrationClass;
   phase?: Phase;
@@ -159,7 +170,7 @@ export class MigraguardDb implements MigraguardDbAdapter {
       `SELECT file_name, checksum, status, applied_at, resolved_at,
               migration_class, phase, group_name, tag
        FROM schema_migrations
-       ORDER BY applied_at ASC`,
+       ORDER BY applied_at ASC, id ASC`,
     );
     return result.rows.map(mapRow);
   }
@@ -170,7 +181,7 @@ export class MigraguardDb implements MigraguardDbAdapter {
               migration_class, phase, group_name, tag
        FROM schema_migrations
        WHERE file_name = $1
-       ORDER BY applied_at ASC`,
+       ORDER BY applied_at ASC, id ASC`,
       [fileName],
     );
     return result.rows.map(mapRow);

@@ -2,7 +2,7 @@ import { style } from '../output.js';
 import type { MigraguardConfig } from '../config.js';
 import { scanMigrations } from '../scanner.js';
 import { loadMetadata, isDagMode, resolveEditability } from '../metadata.js';
-import { createDb, safeGetAllRecords } from '../db.js';
+import { createDb, latestRecordOf, safeGetAllRecords } from '../db.js';
 import type { MigrationRecord } from '../db.js';
 
 export interface EditableEntry {
@@ -13,13 +13,6 @@ export interface EditableEntry {
 export interface EditableResult {
   editableFiles: string[];
   entries: EditableEntry[];
-}
-
-function getLatestRecord(records: MigrationRecord[]): MigrationRecord | undefined {
-  if (records.length === 0) return undefined;
-  return records.reduce((latest, r) =>
-    r.appliedAt > latest.appliedAt ? r : latest,
-  );
 }
 
 export async function commandEditable(config: MigraguardConfig): Promise<EditableResult> {
@@ -69,7 +62,7 @@ export async function commandEditable(config: MigraguardConfig): Promise<Editabl
         if (editableSet.has(file.fileName)) continue;
 
         const fileRecords = recordsByFile.get(file.fileName) ?? [];
-        const latestRecord = getLatestRecord(fileRecords);
+        const latestRecord = latestRecordOf(fileRecords);
         if (latestRecord?.status === 'failed') {
           editableSet.add(file.fileName);
           entries.push({ fileName: file.fileName, reason: 'failed-retryable' });

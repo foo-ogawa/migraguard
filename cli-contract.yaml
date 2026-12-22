@@ -3,7 +3,7 @@ cli_contracts: 0.1.0
 
 info:
   title: migraguard CLI
-  version: 0.16.30
+  version: 0.16.31
   description: >-
     PostgreSQL-first schema-aware deployment control — idempotent SQL migrations
     with CI-enforced integrity checks, expand/contract migration orchestration,
@@ -138,7 +138,10 @@ command_sets:
           Executes pending migrations using the database's native CLI
           (psql, mysql, or sqlite3). Uses advisory locks to prevent
           concurrent execution. Records each application attempt in
-          the schema_migrations table.
+          the schema_migrations table. In a migration group, backfill is
+          never executed, switch and contract wait until every earlier phase
+          is completed, and contract is not applied in the same run as an
+          earlier phase; phases held back are listed with the reason.
         usage:
           - migraguard apply
           - migraguard apply --with-drift-check
@@ -172,7 +175,9 @@ command_sets:
 
         exits:
           '0':
-            description: All pending migrations applied successfully (or dry-run preview completed).
+            description: >-
+              All pending migrations that can proceed were applied successfully
+              (or dry-run preview completed).
             stdout:
               format: text
 
@@ -760,6 +765,7 @@ command_sets:
           executors to record phase transitions in the expand/contract workflow.
           Valid phases: expand, backfill, switch, contract.
           Valid statuses: running, completed, failed.
+          Every earlier phase the group has a file or a record for must be completed.
         usage:
           - migraguard advance rename_username_to_handle expand completed
           - migraguard advance rename_username_to_handle backfill running
@@ -839,6 +845,7 @@ command_sets:
           Executes the SQL file for a specific phase of a migration group
           using the database's native CLI (psql, mysql, or sqlite3).
           Valid phases: expand, backfill, switch, contract.
+          Every earlier phase the group has a file or a record for must be completed.
         usage:
           - migraguard apply-phase rename_username_to_handle expand
           - migraguard apply-phase rename_username_to_handle contract
