@@ -17,7 +17,7 @@
   - SQLite: `~/.sqliterc` が無ければ影響はありません
 - **設定ファイルの内容を migration で使っている場合**: 次の設定は、migration の実行に使われなくなります。必要な設定は、migration のファイルか、データベースの側（PostgreSQL の `ALTER ROLE ... SET` など）に書いてください。
   - PostgreSQL の `psqlrc` の全て（`search_path` など）
-  - MySQL の `init-command` と `force`。TLS など、接続の設定は従来どおり使います
+  - MySQL の `force` と、`init-command` のうち自動コミットの設定。時間帯・文字コードなど、`init-command` の他の設定と、TLS などの接続の設定は、従来どおり使います
   - SQLite の `.sqliterc` の全て
 
 ## 0.16.32

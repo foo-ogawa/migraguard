@@ -51,14 +51,18 @@ describe('executeSqlFile', () => {
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('gives mysql the options that its option files must not change', async () => {
+  it('fixes only what decides whether SQL given to mysql takes effect', async () => {
     const bin = await mkdtemp(join(tmpdir(), 'mg-exec-'));
-    await writeFile(join(bin, 'mysql'), '#!/bin/sh\nfor a in "$@"; do echo "$a"; done\n', { mode: 0o755 });
-    await writeFile(join(bin, 'file.sql'), 'SELECT 1;');
+    await writeFile(join(bin, 'mysql'), `#!/bin/sh\necho "$*"\ncat\necho "ERROR 1146 (42S02) at line 3: near 'x' at line 9" >&2\nexit 1\n`, { mode: 0o755 });
+    await writeFile(join(bin, 'file.sql'), '\uFEFFDELIMITER ;;\nSELECT 1;;');
     vi.stubEnv('PATH', `${bin}:${process.env['PATH']}`);
     const result = await executeSqlFile(buildConfig({ dialect: 'mysql', connection: { database: 'app' } }, bin), join(bin, 'file.sql'));
     vi.unstubAllEnvs();
-    expect(result.stdout.split('\n')).toEqual(expect.arrayContaining(['--database=app', '--init-command=SET autocommit=1', '--skip-force']));
+    const [args, ...input] = result.stdout.split('\n');
+    expect(args).toContain('--database=app --batch --skip-force');
+    expect(args).not.toMatch(/init-command|no-defaults/);
+    expect(input).toEqual(['SET autocommit=1;', 'DELIMITER ;;', 'SELECT 1;;']);
+    expect(result.stderr).toMatch(/^ERROR 1146 \(42S02\) at line 2: near .* at line 9$/m);
     await rm(bin, { recursive: true, force: true });
   });
 

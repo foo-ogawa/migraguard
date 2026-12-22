@@ -50,7 +50,7 @@ export async function restoreSchemaFile(
       case 'mysql': {
         const schema = withoutInitialDrops(await readFile(filePath, 'utf-8'));
         return runMysql(
-          config, `SET FOREIGN_KEY_CHECKS=0;\n${schema}`, { database: config.connection.database, interrupt },
+          config, schema, { database: config.connection.database, settings: 'FOREIGN_KEY_CHECKS=0', interrupt },
         );
       }
       case 'sqlite': {
@@ -135,21 +135,32 @@ export function mysqlEnv(config: MigraguardConfig): Record<string, string> {
 }
 
 /**
- * Runs SQL with the mysql client. Its option files may hold what the connection needs, such as
- * TLS settings, so they are read; the options in them that change what becomes of the SQL are
- * overridden: `init-command` can turn autocommit off, and `force` hides failures.
+ * Runs SQL with the mysql client. Its option files are read, for they may hold what the
+ * connection needs, such as TLS settings or the character set. Only what decides whether the
+ * SQL takes effect is fixed: autocommit, which `init-command` can turn off, and `force`, which
+ * hides failures.
  */
-export function runMysql(
+export async function runMysql(
   config: MigraguardConfig,
   sql: string,
-  options?: { database?: string; interrupt?: AbortSignal },
+  options?: { database?: string; settings?: string; interrupt?: AbortSignal },
 ): Promise<SqlExecResult> {
   const args = [
     ...mysqlArgs(config),
     ...(options?.database ? [`--database=${options.database}`] : []),
-    '--batch', '--init-command=SET autocommit=1', '--skip-force',
+    '--batch', '--skip-force',
   ];
-  return runWithStdin('mysql', args, sql, mysqlEnv(config), options?.interrupt);
+  // On a line of its own, since DELIMITER is only recognized at the start of a line. The client
+  // skips a byte order mark only there, too.
+  const settings = ['autocommit=1', ...(options?.settings ? [options.settings] : [])].join(', ');
+  const input = `SET ${settings};\n${sql.replace(/^\uFEFF/, '')}`;
+  const result = await runWithStdin('mysql', args, input, mysqlEnv(config), options?.interrupt);
+  return { ...result, stderr: withoutFirstLine(result.stderr) };
+}
+
+/** Gives the line numbers of mysql errors as they are in the file, without the line put before it. */
+function withoutFirstLine(stderr: string): string {
+  return stderr.replace(/^(ERROR(?: \d+ \(\w+\))? at line )(\d+)/gm, (_, prefix: string, line: string) => `${prefix}${Number(line) - 1}`);
 }
 
 /** Runs SQL with the sqlite3 command; `-init` keeps the commands of the user's sqliterc out of it. */
