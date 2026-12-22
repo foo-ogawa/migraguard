@@ -29,12 +29,7 @@ export async function commandGate(
   let contract: GateContract;
 
   if (options.contractFile) {
-    const content = await readFile(options.contractFile, 'utf-8');
-    const parsed = JSON.parse(content) as { requiredSchemaState?: string[]; forbiddenSchemaState?: string[] };
-    contract = {
-      required: parsed.requiredSchemaState ?? [],
-      forbidden: parsed.forbiddenSchemaState ?? [],
-    };
+    contract = parseContractFile(await readFile(options.contractFile, 'utf-8'), options.contractFile);
   } else {
     contract = {
       required: options.required ?? [],
@@ -78,6 +73,25 @@ export async function commandGate(
   } finally {
     await db.close();
   }
+}
+
+/** Reads the two condition lists. The file may hold other keys, such as those of a stack.json. */
+function parseContractFile(content: string, path: string): GateContract {
+  const parsed = JSON.parse(content) as Record<string, unknown> | null;
+  const read = (key: string): string[] | undefined => {
+    const value = parsed?.[key];
+    if (value === undefined) return undefined;
+    if (Array.isArray(value) && value.every((v) => typeof v === 'string')) return value;
+    throw new Error(`Invalid contract file ${path}: ${key} must be an array of conditions.`);
+  };
+  const required = read('requiredSchemaState');
+  const forbidden = read('forbiddenSchemaState');
+  if (!required && !forbidden) {
+    throw new Error(
+      `Invalid contract file ${path}: it has neither requiredSchemaState nor forbiddenSchemaState, so nothing would be checked.`,
+    );
+  }
+  return { required: required ?? [], forbidden: forbidden ?? [] };
 }
 
 function evaluateCondition(groupStates: GroupState[], condition: string): boolean {

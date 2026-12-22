@@ -61,6 +61,8 @@ export interface InsertRecordOptions {
 }
 
 export interface MigraguardDbAdapter {
+  /** Aborts when the connection is lost, and with it the advisory lock. */
+  readonly connectionLost: AbortSignal;
   connect(): Promise<void>;
   close(): Promise<void>;
   ensureTable(): Promise<void>;
@@ -103,6 +105,8 @@ function isTableNotFound(err: unknown): boolean {
 }
 
 const CONNECTION_TIMEOUT_MS = 10_000;
+/** NAT gateways and load balancers drop connections that stay idle for a few minutes. */
+export const KEEP_ALIVE_DELAY_MS = 60_000;
 const SESSION_STATEMENT_TIMEOUT_MS = 30_000;
 const DDL_LOCK_TIMEOUT = '5s';
 const DDL_STATEMENT_TIMEOUT = '10s';
@@ -111,6 +115,8 @@ const REQUIRED_COLUMNS = ['migration_class', 'phase', 'group_name', 'tag'];
 
 export class MigraguardDb implements MigraguardDbAdapter {
   private client: pg.Client;
+  private readonly lost = new AbortController();
+  readonly connectionLost: AbortSignal = this.lost.signal;
 
   constructor(config: MigraguardConfig) {
     this.client = new Client({
@@ -120,7 +126,10 @@ export class MigraguardDb implements MigraguardDbAdapter {
       user: config.connection.user,
       password: config.connection.password,
       connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: KEEP_ALIVE_DELAY_MS,
     });
+    this.client.on('error', (err) => this.lost.abort(err));
   }
 
   async connect(): Promise<void> {
@@ -167,9 +176,7 @@ export class MigraguardDb implements MigraguardDbAdapter {
 
   async getAllRecords(): Promise<MigrationRecord[]> {
     const result = await this.client.query(
-      `SELECT file_name, checksum, status, applied_at, resolved_at,
-              migration_class, phase, group_name, tag
-       FROM schema_migrations
+      `SELECT * FROM schema_migrations
        ORDER BY applied_at ASC, id ASC`,
     );
     return result.rows.map(mapRow);
@@ -177,9 +184,7 @@ export class MigraguardDb implements MigraguardDbAdapter {
 
   async getRecordsForFile(fileName: string): Promise<MigrationRecord[]> {
     const result = await this.client.query(
-      `SELECT file_name, checksum, status, applied_at, resolved_at,
-              migration_class, phase, group_name, tag
-       FROM schema_migrations
+      `SELECT * FROM schema_migrations
        WHERE file_name = $1
        ORDER BY applied_at ASC, id ASC`,
       [fileName],

@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { diffLines } from 'diff';
 import type { MigraguardConfig } from '../config.js';
 import { resolveFromConfig } from '../config.js';
-import { dumpSchema } from '../dumper.js';
+import { comparableSchema, dumpSchema } from '../dumper.js';
 import { writeJson, style } from '../output.js';
 import type { OutputFormat } from '../output.js';
 
@@ -42,8 +42,8 @@ export async function commandDiff(config: MigraguardConfig, options?: DiffOption
     );
   }
 
-  const savedSchema = await readFile(schemaPath, 'utf-8');
-  const currentSchema = await dumpSchema(config);
+  const savedSchema = comparableSchema(await readFile(schemaPath, 'utf-8'), config.dialect);
+  const currentSchema = comparableSchema(await dumpSchema(config), config.dialect);
   const diff = formatSchemaDiff(savedSchema, currentSchema);
   const result: DiffResult = { identical: savedSchema === currentSchema, diff };
 

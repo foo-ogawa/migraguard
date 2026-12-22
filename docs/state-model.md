@@ -102,6 +102,7 @@ npx migraguard resolve 20260301_093000__add_user_email.sql
 - INSERTs a status=`skipped` record into `schema_migrations` with the same checksum as the file's latest failed record
 - Records the current time in `resolved_at`
 - Errors if the file's latest record is not `failed`
+- For a phase of a Migration Group, keeps the phase and the group in the record. The phase does not count as completed, so the next one is held
 - An explicit operation that requires human confirmation that a subsequent forward migration covers the fix
 
 ## Check Flow (CI-oriented)
@@ -115,7 +116,7 @@ npx migraguard resolve 20260301_093000__add_user_email.sql
    - Have any files other than the latest been modified?
    - Have new files been inserted mid-sequence?
    - **Are there 2 or more new files?** (linear model only; DAG mode allows multiple independent groups)
-4. If any violation is found, exit with code 1 and output the diff details
+4. If any violation is found, exit with code 10 and output the details
 
 ### Limitations of check and Operational Policy
 
@@ -159,7 +160,7 @@ If this policy is violated and a past file needs modification:
 
 ### `verify` — Dynamic Idempotency Proof
 
-- `verify` (incremental): Dumps and restores the current DB to a shadow, then applies only pending migrations twice
+- `verify` (incremental): Dumps and restores the current DB to a shadow, then applies only pending migrations twice — new and failed files, and applied files that have changed since
 - `verify --all`: Creates an empty shadow DB and applies all migrations from scratch twice
 
 This is stronger than lint rules or conventions — it dynamically proves that every migration can be safely re-executed.
@@ -220,7 +221,7 @@ apply execution flow:
   5. Close connection (advisory lock is automatically released)
 ```
 
-Advisory locks are session-scoped. If the connection drops, the lock is automatically released and re-execution is safe.
+Advisory locks are session-scoped: if the connection drops, the server releases the lock. `apply` then interrupts the native CLI, which cancels the running statement, records nothing for that file and exits with an error, so that a following run does not execute the same file at the same time. Check what the interrupted file changed, then run `apply` again; an idempotent file can simply be re-applied. The connection sends keep-alive packets, so network devices do not drop it while a long statement runs.
 
 ## Expand/Contract State Extension
 

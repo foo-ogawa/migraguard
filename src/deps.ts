@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises';
-import { parsePlPgSql, parseStatements, statementText } from './sql-ast.js';
+import { parseStatements, readDoBlock, relationName } from './sql-ast.js';
 import type { RawStatementEntry } from './sql-ast.js';
 import type { MigraguardConfig } from './config.js';
 import { scanMigrations } from './scanner.js';
 import type { MigrationFile } from './scanner.js';
+import { loadMetadata } from './metadata.js';
 import type { Phase } from './naming.js';
 import { analyzeGenericSql } from './generic/deps.js';
 import type { GenericDialect } from './generic/engine.js';
@@ -24,6 +25,8 @@ export interface ObjectRef {
     | 'schema'
     | 'database';
   name: string;
+  /** Set on a creation written as `CREATE OR REPLACE`, which may redefine an existing object. */
+  orReplace?: boolean;
 }
 
 /**
@@ -85,14 +88,6 @@ export interface CycleError {
 // ---------------------------------------------------------------------------
 // SQL AST analysis — extract created and referenced objects
 // ---------------------------------------------------------------------------
-
-function normalizeTableName(name: string | undefined, schema: string | undefined): string {
-  if (!name) return '';
-  if (schema && schema !== 'public') {
-    return `${schema}.${name}`;
-  }
-  return name;
-}
 
 export interface SqlAnalysis {
   creates: ObjectRef[];
@@ -167,7 +162,7 @@ function extractCreateStmt(
   const rel = node.relation as { relname?: string; schemaname?: string } | undefined;
   if (!rel?.relname) return;
 
-  creates.push({ type: 'table', name: normalizeTableName(rel.relname, rel.schemaname) });
+  creates.push({ type: 'table', name: relationName(rel) });
 
   const tableElts = node.tableElts as Array<Record<string, unknown>> | undefined;
   if (!tableElts) return;
@@ -207,7 +202,7 @@ function extractConstraintRef(
 
   const pktable = constraint.pktable as { relname?: string; schemaname?: string } | undefined;
   if (pktable?.relname) {
-    const refName = normalizeTableName(pktable.relname, pktable.schemaname);
+    const refName = relationName(pktable);
     references.push({ type: 'table', name: refName });
   }
 }
@@ -220,7 +215,7 @@ function extractIndexStmt(
   if (rel?.relname) {
     references.push({
       type: 'table',
-      name: normalizeTableName(rel.relname, rel.schemaname),
+      name: relationName(rel),
     });
   }
 }
@@ -233,7 +228,7 @@ function extractAlterTableStmt(
   if (rel?.relname) {
     references.push({
       type: 'table',
-      name: normalizeTableName(rel.relname, rel.schemaname),
+      name: relationName(rel),
     });
   }
 
@@ -272,7 +267,8 @@ function extractViewStmt(
   if (view?.relname) {
     creates.push({
       type: 'view',
-      name: normalizeTableName(view.relname, view.schemaname),
+      name: relationName(view),
+      ...(node.replace ? { orReplace: true } : {}),
     });
   }
 
@@ -322,7 +318,7 @@ function pushRangeVar(node: unknown, references: ObjectRef[]): void {
 
   references.push({
     type: 'table',
-    name: normalizeTableName(rv.relname, rv.schemaname),
+    name: relationName(rv),
   });
 }
 
@@ -386,7 +382,7 @@ async function extractCreateFunctionStmt(
 ): Promise<void> {
   const name = qualifiedName(node.funcname as Array<Record<string, unknown>> | undefined);
   if (name) {
-    creates.push({ type: 'function', name });
+    creates.push({ type: 'function', name, ...(node.replace ? { orReplace: true } : {}) });
   }
 
   // A BEGIN ATOMIC body is parsed along with the statement itself.
@@ -450,14 +446,11 @@ async function extractDoStmt(
   references: ObjectRef[],
   parseFailures: string[],
 ): Promise<number> {
-  const parsed = await parsePlPgSql(statementText(sql, entry));
-  if (!parsed.ok) {
-    parseFailures.push(`DO block: ${parsed.reason}`);
+  const body = await readDoBlock(sql, entry);
+  if (!body.ok) {
+    parseFailures.push(`DO block: ${body.reason}`);
     return 0;
   }
-
-  const body: PlPgSqlBody = { statements: [], dynamic: 0 };
-  collectPlPgSqlStatements(parsed.tree, body);
 
   let unanalyzed = body.dynamic;
   for (const inner of body.statements) {
@@ -469,39 +462,6 @@ async function extractDoStmt(
   }
 
   return unanalyzed;
-}
-
-interface PlPgSqlBody {
-  statements: string[];
-  dynamic: number;
-}
-
-/**
- * PL/pgSQL carries the SQL it runs as text. `EXECUTE` is the exception: its
- * statement is built at run time, so it stays unreadable.
- */
-function collectPlPgSqlStatements(node: unknown, out: PlPgSqlBody): void {
-  if (node === null || node === undefined || typeof node !== 'object') return;
-
-  const obj = node as Record<string, unknown>;
-
-  if ('PLpgSQL_stmt_dynexecute' in obj) {
-    out.dynamic++;
-    return;
-  }
-
-  const expr = obj.PLpgSQL_expr as { query?: string } | undefined;
-  if (expr?.query) {
-    out.statements.push(expr.query);
-  }
-
-  for (const value of Object.values(obj)) {
-    if (Array.isArray(value)) {
-      for (const item of value) collectPlPgSqlStatements(item, out);
-    } else if (typeof value === 'object' && value !== null) {
-      collectPlPgSqlStatements(value, out);
-    }
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -567,7 +527,7 @@ function pushGrantObjectRef(
 ): void {
   const rel = obj.RangeVar as { relname?: string; schemaname?: string } | undefined;
   if (rel?.relname) {
-    references.push({ type: objType, name: normalizeTableName(rel.relname, rel.schemaname) });
+    references.push({ type: objType, name: relationName(rel) });
     return;
   }
 
@@ -712,6 +672,11 @@ export function parseExplicitDepTargetsFromSql(sql: string): string[] {
   return parseExplicitDepsFromSql(sql).map((d) => d.target);
 }
 
+/** The files that `squash` merged into this one, from the header it writes for each. */
+export function parseSquashedSources(sql: string): string[] {
+  return [...sql.matchAll(/^-- Source: (\S+\.sql)$/gm)].map((m) => m[1]);
+}
+
 export function parseExplicitDepsFromConfig(
   config: MigraguardConfig,
 ): Map<string, string[]> {
@@ -762,73 +727,105 @@ export async function buildDependencyGraphFromFiles(
     fileDeps.set(file.fileName, deps);
   }
 
-  const objectCreators = new Map<string, string>();
-  for (const [fileName, deps] of fileDeps) {
-    for (const obj of deps.creates) {
-      objectCreators.set(objectKey(obj), fileName);
+  const creators = new Map<string, { index: number; orReplace: boolean }[]>();
+  fileNames.forEach((fileName, index) => {
+    for (const obj of fileDeps.get(fileName)?.creates ?? []) {
+      const list = creators.get(objectKey(obj)) ?? [];
+      list.push({ index, orReplace: obj.orReplace ?? false });
+      creators.set(objectKey(obj), list);
     }
-  }
+  });
 
-  const configDeps = parseExplicitDepsFromConfig(config);
+  const contents = new Map<string, string>();
+  const squashedInto = new Map<string, string>();
+  for (const file of files) {
+    const sql = await readFile(file.filePath, 'utf-8');
+    contents.set(file.fileName, sql);
+    for (const source of parseSquashedSources(sql)) squashedInto.set(source, file.fileName);
+  }
 
   const edges: DependencyEdge[] = [];
   const edgeSet = new Set<string>();
+  const addEdge = (from: string, to: string, via: string): void => {
+    const key = `${from}->${to}`;
+    if (from === to || edgeSet.has(key)) return;
+    edgeSet.add(key);
+    edges.push({ from, to, via });
+  };
 
-  for (const file of files) {
-    const deps = fileDeps.get(file.fileName);
-    if (!deps) continue;
+  const unresolved: { file: string; target: string; where: string }[] = [];
+  const resolveName = (target: string): string | undefined => {
+    if (fileNames.includes(target)) return target;
+    return fileNames.find((f) => f.startsWith(`${target}/`) && f.endsWith('_expand.sql')) ??
+      squashedInto.get(target);
+  };
 
-    const sql = await readFile(file.filePath, 'utf-8');
-    const explicitDeps = parseExplicitDepsFromSql(sql);
-
-    for (const ref of deps.references) {
-      const creator = objectCreators.get(objectKey(ref));
-      if (creator && creator !== file.fileName) {
-        const key = `${file.fileName}->${creator}`;
-        if (!edgeSet.has(key)) {
-          edgeSet.add(key);
-          edges.push({ from: file.fileName, to: creator, via: ref.name });
-        }
-      }
-    }
-
-    for (const dep of explicitDeps) {
-      let resolvedTarget = dep.target;
-
-      if (!fileNames.includes(resolvedTarget)) {
-        const expandFile = fileNames.find(
-          (f) => f.startsWith(resolvedTarget + '/') && f.endsWith('_expand.sql'),
-        );
-        if (expandFile) {
-          resolvedTarget = expandFile;
-        }
-      }
-
-      if (fileNames.includes(resolvedTarget) && resolvedTarget !== file.fileName) {
-        const via = dep.phase ? `(explicit:${dep.phase})` : '(explicit)';
-        const key = `${file.fileName}->${resolvedTarget}`;
-        if (!edgeSet.has(key)) {
-          edgeSet.add(key);
-          edges.push({ from: file.fileName, to: resolvedTarget, via });
-        }
-      }
-    }
-
-    const configFileDeps = configDeps.get(file.fileName);
-    if (configFileDeps) {
-      for (const dep of configFileDeps) {
-        if (fileNames.includes(dep) && dep !== file.fileName) {
-          const key = `${file.fileName}->${dep}`;
-          if (!edgeSet.has(key)) {
-            edgeSet.add(key);
-            edges.push({ from: file.fileName, to: dep, via: '(config)' });
-          }
-        }
-      }
+  const configDeps = parseExplicitDepsFromConfig(config);
+  for (const [name, targets] of configDeps) {
+    const from = resolveName(name);
+    if (!from) unresolved.push({ file: 'migraguard.config.json', target: name, where: 'dependencies' });
+    for (const target of targets) {
+      const to = resolveName(target);
+      if (!to) unresolved.push({ file: 'migraguard.config.json', target, where: 'dependencies' });
     }
   }
 
+  files.forEach((file, index) => {
+    for (const ref of fileDeps.get(file.fileName)?.references ?? []) {
+      const creator = creatorFor(creators.get(objectKey(ref)) ?? [], index);
+      if (creator !== undefined) addEdge(file.fileName, fileNames[creator], ref.name);
+    }
+
+    for (const dep of parseExplicitDepsFromSql(contents.get(file.fileName) ?? '')) {
+      const target = resolveName(dep.target);
+      if (target) addEdge(file.fileName, target, dep.phase ? `(explicit:${dep.phase})` : '(explicit)');
+      else unresolved.push({ file: file.fileName, target: dep.target, where: 'depends-on' });
+    }
+
+    for (const [name, targets] of configDeps) {
+      if (resolveName(name) !== file.fileName) continue;
+      for (const target of targets) {
+        const to = resolveName(target);
+        if (to) addEdge(file.fileName, to, '(config)');
+      }
+    }
+  });
+
+  if (unresolved.length > 0) await rejectUnknownNames(unresolved, files, config);
+
   return { files: fileNames, edges, fileDeps };
+}
+
+/**
+ * Picks the file a reference depends on: the closest creator before it. Without one, a
+ * later file counts only when it creates the object outright — a later `CREATE OR REPLACE`
+ * redefines something that already exists, for instance an object of the baseline.
+ */
+function creatorFor(creators: { index: number; orReplace: boolean }[], referrer: number): number | undefined {
+  const before = creators.filter((c) => c.index < referrer).at(-1);
+  return (before ?? creators.find((c) => c.index > referrer && !c.orReplace))?.index;
+}
+
+/** Names of baselined files and groups are satisfied by schema.sql; any other name is a mistake. */
+async function rejectUnknownNames(
+  unresolved: { file: string; target: string; where: string }[],
+  files: MigrationFile[],
+  config: MigraguardConfig,
+): Promise<void> {
+  const known = [
+    'baseline',
+    ...files.map((f) => f.fileName),
+    ...((await loadMetadata(config)).baselines ?? []).flatMap((b) => b.includes.map((inc) => inc.file)),
+  ];
+  const unknown = unresolved.filter(
+    ({ target }) => !known.some((name) => name === target || name.startsWith(`${target}/`)),
+  );
+  if (unknown.length === 0) return;
+  throw new Error(
+    'Dependencies on migrations that do not exist:\n' +
+    unknown.map(({ file, target, where }) => `  ${file}: ${where} "${target}"`).join('\n') + '\n' +
+    'Correct the name, or write "baseline" if schema.sql now contains it.',
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -878,6 +875,10 @@ export function detectCycles(graph: DependencyGraph): CycleError[] {
   }
 
   return cycles;
+}
+
+export function describeCycles(graph: DependencyGraph): string[] {
+  return detectCycles(graph).map(({ cycle }) => `Dependency cycle: ${cycle.join(' → ')}`);
 }
 
 // ---------------------------------------------------------------------------

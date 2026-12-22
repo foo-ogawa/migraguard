@@ -1,3 +1,4 @@
+import { relationName } from '../sql-ast.js';
 import type { LintRule } from './engine.js';
 
 export const requireConcurrentIndex: LintRule = {
@@ -6,8 +7,7 @@ export const requireConcurrentIndex: LintRule = {
   create() {
     return {
       IndexStmt(node, ctx) {
-        const rel = node.relation as { relname?: string } | undefined;
-        const tableName = rel?.relname ?? '(unknown)';
+        const tableName = relationName(node.relation as { relname?: string; schemaname?: string } | undefined) || '(unknown)';
         const isNewTable = ctx.createdTables.has(tableName);
         if (!node.concurrent && !isNewTable) {
           ctx.report({

@@ -4,9 +4,9 @@
 
 **Prevent dangerous schema changes before production deployment.**
 
-migraguard is a Schema Change Safety Platform, not just a migration runner. PostgreSQL-first, schema-aware deployment control with built-in LLM agents. Generates production-safe migration SQL, audits operational risks, enforces the lint → apply → dump workflow, and explains command output — all from the CLI. Deterministic gates (39 AST-based lint rules, checksum tamper detection, schema drift detection, idempotency proof) run alongside LLM-powered semantic analysis, so domain expertise is encapsulated inside the tool rather than scattered across agent prompts.
+migraguard is a Schema Change Safety Platform, not just a migration runner. PostgreSQL-first, schema-aware deployment control with built-in LLM agents. Generates production-safe migration SQL, audits operational risks, enforces the lint → apply → dump workflow, and explains command output — all from the CLI. Deterministic gates (40 AST-based lint rules, checksum tamper detection, schema drift detection, idempotency proof) run alongside LLM-powered semantic analysis, so domain expertise is encapsulated inside the tool rather than scattered across agent prompts.
 
-Designed primarily for PostgreSQL production environments. MySQL and SQLite are supported as secondary dialects with 17 generic lint rules.
+Designed primarily for PostgreSQL production environments. MySQL and SQLite are supported as secondary dialects with 18 generic lint rules.
 
 **What the LLM agents do:**
 
@@ -109,20 +109,20 @@ AI code assistants and autonomous agents generate schema changes at increasing v
 
 migraguard addresses these systematically:
 
-1. **Deterministic gates catch mechanical errors** — 39 AST-based lint rules reject unsafe patterns before they reach CI, regardless of who (or what) authored the SQL
+1. **Deterministic gates catch mechanical errors** — 40 AST-based lint rules reject unsafe patterns before they reach CI, regardless of who (or what) authored the SQL
 2. **LLM semantic audits catch domain-level risks** — lock contention under concurrent load, backfill safety, deployment ordering, and expand/contract necessity are evaluated contextually
 3. **Structured output consumable by CI and higher-level agents** — all results conform to typed schemas (`AgentAuditResult` / `AgentFinding`), enabling automated decision-making without parsing prose
 4. **Agent-native toolchain design** — domain expertise is encapsulated inside the tool; outer agents invoke commands and consume findings without needing to encode PostgreSQL operational knowledge in their prompts
 
 ## Dialect support
 
-PostgreSQL remains the **primary, full-featured** target: `libpg-query` powers all built-in lint rules (39) and unchanged behavior when `dialect` is `postgresql` (default).
+PostgreSQL remains the **primary, full-featured** target: `libpg-query` powers all built-in lint rules (40) and unchanged behavior when `dialect` is `postgresql` (default).
 
-Setting `dialect` to `mysql` or `sqlite` switches the entire tool chain to the corresponding database engine. Lint coverage is limited to **17 generic rules** (vs 39 for PostgreSQL); PostgreSQL-specific semantics (e.g. CONCURRENTLY, advisory lock timeout rules) are not replicated. This mode is for teams that want migraguard’s file workflow and a subset of safety checks on non-PostgreSQL SQL, not parity with the PG toolchain.
+Setting `dialect` to `mysql` or `sqlite` switches the entire tool chain to the corresponding database engine. Lint coverage is limited to **18 generic rules** (vs 40 for PostgreSQL); PostgreSQL-specific semantics (e.g. CONCURRENTLY, advisory lock timeout rules) are not replicated. This mode is for teams that want migraguard’s file workflow and a subset of safety checks on non-PostgreSQL SQL, not parity with the PG toolchain.
 
 | Concern | `postgresql` (default) | `mysql` | `sqlite` |
 |---------|------------------------|---------|----------|
-| Lint AST | libpg-query (39 rules) | node-sql-parser (17 rules) | node-sql-parser (17 rules) |
+| Lint AST | libpg-query (40 rules) | node-sql-parser (18 rules) | node-sql-parser (18 rules) |
 | `deps` / DAG extraction | ✅ | ✅ | ✅ |
 | `apply` (SQL execution) | `psql` CLI | `mysql` CLI | `sqlite3 -bail` CLI |
 | `dump` / `diff` (schema dump) | `pg_dump --schema-only` | `mysqldump --no-data` | `sqlite3 .schema` |
@@ -242,7 +242,7 @@ Production deploy completes → all environments have S → the next migration c
 
 ### Failure Recovery
 
-- **Latest file (or leaf in DAG) fails**: Fix the file → re-run `apply`. The latest/leaf is always editable
+- **Latest file (or leaf in DAG) fails**: Fix the file → re-run `apply`. The latest/leaf is always editable. If it was already recorded in `metadata.json`, run `squash` to record its new checksum, at the latest together with the next migration
 - **Non-latest file fails**: Either `resolve` it (explicit skip, confirming a subsequent migration covers the fix) or `squash` it with a successor
 
 See [docs/state-model.md](docs/state-model.md) for detailed apply, check, resolve, and squash flows.
@@ -289,8 +289,8 @@ See [docs/expand-contract.md](docs/expand-contract.md) for the complete guide: f
 | `squash --record-only` | Record every new file in metadata.json as-is, without merging |
 | `apply` | Execute pending migrations via native CLI (`psql` / `mysql` / `sqlite3`) |
 | `apply --with-drift-check` | Local: drift check → apply → dump update |
-| `apply --from-baseline` | Apply `schema.sql` baseline, then remaining migrations |
-| `apply --dry-run` | Preview pending migrations without executing |
+| `apply --from-baseline` | Build an empty database from `schema.sql`, then apply the remaining migrations |
+| `apply --dry-run` | List what `apply` would run, and where it would stop, without changing the database |
 | `resolve <file>` | Mark a failed migration as skipped (explicit judgment) |
 | `status` | Display migration status per file |
 | `editable` | List currently editable files (tail / leaf) |
@@ -339,13 +339,13 @@ All LLM commands require `agent-contracts-runtime` (optional peer dependency) an
 npx migraguard implement "add email verification token to users table" --adapter claude
 
 # Audit a migration for operational risks
-npx migraguard audit db/migrations/20260510__add_user_status.sql --adapter openai
+npx migraguard audit db/migrations/20260510_120000__add_user_status.sql --adapter openai
 
 # Audit project workflow compliance
 npx migraguard audit-workflow --adapter claude
 
 # Propose expand/contract decomposition for unsafe DDL
-npx migraguard propose-expand-contract db/migrations/20260510__rename_column.sql --adapter claude
+npx migraguard propose-expand-contract db/migrations/20260510_120000__rename_column.sql --adapter claude
 
 # Explain lint output for a PR comment
 npx migraguard lint --format json | npx migraguard explain --adapter openai
@@ -485,7 +485,7 @@ jobs:
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `dialect` | `"postgresql"` | SQL dialect: `"postgresql"` (libpg-query, 39 rules, `psql`/`pg_dump`), `"mysql"` (node-sql-parser, 17 rules, `mysql`/`mysqldump`), or `"sqlite"` (node-sql-parser, 17 rules, `sqlite3`). Omitted means `"postgresql"` |
+| `dialect` | `"postgresql"` | SQL dialect: `"postgresql"` (libpg-query, 40 rules, `psql`/`pg_dump`), `"mysql"` (node-sql-parser, 18 rules, `mysql`/`mysqldump`), or `"sqlite"` (node-sql-parser, 18 rules, `sqlite3`). Omitted means `"postgresql"` |
 | `model` | _(unset = linear)_ | Set to `"dag"` to enable DAG mode. When set in config, takes precedence over `metadata.json` |
 
 ### Naming Configuration
@@ -520,9 +520,11 @@ jobs:
 // → auth_20260301_120000__add_users_table.sql
 ```
 
-`connection` can be overridden via dialect-specific environment variables: PostgreSQL (`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`), MySQL (`MYSQL_HOST`, `MYSQL_TCP_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PWD`), SQLite (`SQLITE_DATABASE`).
+`connection` can be overridden via dialect-specific environment variables: PostgreSQL (`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`), MySQL (`MYSQL_HOST`, `MYSQL_TCP_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PWD`), SQLite (`SQLITE_DATABASE`). A relative SQLite path in the config file is resolved from the directory of that file, like the other paths; one in `SQLITE_DATABASE` is resolved from the working directory. For PostgreSQL, `PGSERVICE` and `PGHOSTADDR` are not used: `psql` and `pg_dump` always connect to the configured database.
 
 `migrationsDirs` accepts multiple paths for monorepo setups. `new` / `squash` write to the first directory. For backward compatibility, `migrationsDir` (singular) is also accepted.
+
+Every `.sql` file in these directories is a migration. A file or a group directory whose name does not match `naming`, a `.sql` file in a group that is not a phase file, and two files of the same name in different directories are errors in every command, since they would never be applied. Keep seeds and other SQL elsewhere. A directory that does not exist is reported and skipped; if none exists, commands fail (`new` and `implement` create the first one).
 
 ```json
 {
@@ -550,7 +552,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_email ON users (email);
 UPDATE users SET status = 'active' WHERE status IS NULL;
 ```
 
-`migraguard lint` enforces these patterns with built-in rules (no external tools required). **Scope** indicates which `dialect` values run the rule: **Generic** — enforced for `mysql` and `sqlite` (17 rules total on the node-sql-parser path); also part of the full PostgreSQL ruleset when `dialect` is `postgresql`. **PostgreSQL** — only when `dialect` is `postgresql` (libpg-query).
+`migraguard lint` enforces these patterns with built-in rules (no external tools required). **Scope** indicates which `dialect` values run the rule: **Generic** — enforced for `mysql` and `sqlite` (18 rules total on the node-sql-parser path); also part of the full PostgreSQL ruleset when `dialect` is `postgresql`. **PostgreSQL** — only when `dialect` is `postgresql` (libpg-query).
 
 | Rule | Scope | Detects |
 |------|-------|---------|
@@ -565,6 +567,7 @@ UPDATE users SET status = 'active' WHERE status IS NULL;
 | `require-unique-via-concurrent-index` | PostgreSQL | UNIQUE constraint added directly (not via USING INDEX) |
 | `ban-concurrent-index-in-transaction` | PostgreSQL | CONCURRENTLY inside BEGIN...COMMIT |
 | `ban-drop-cascade` | Generic | DROP … CASCADE (generic engine: regex; parser does not model CASCADE) |
+| `ban-unterminated-transaction` | Generic | BEGIN / START TRANSACTION without COMMIT or ROLLBACK by the end of the file |
 | `ban-truncate` | Generic | TRUNCATE |
 | `ban-update-without-where` | Generic | UPDATE without WHERE |
 | `ban-delete-without-where` | Generic | DELETE without WHERE |
@@ -683,7 +686,7 @@ migraguard embeds operational policies into the tool and prevents incidents via 
 | **Agent-readable contract** | ✅ cli-contract.yaml + DSL | ❌ | ❌ | ❌ | ❌ |
 | **Execution** | psql / mysql / sqlite3 (plain SQL) | Java / JDBC | Go / DB driver | psql / sqitch | pg (Node.js) |
 
-**vs Flyway / Liquibase**: migraguard adds offline CI tamper detection, regression detection, idempotency proof, and apply mutual exclusion. MySQL and SQLite are supported as secondary dialects with full DB runtime commands and 17 generic lint rules. No GUI or rich generic execution engine.
+**vs Flyway / Liquibase**: migraguard adds offline CI tamper detection, regression detection, idempotency proof, and apply mutual exclusion. MySQL and SQLite are supported as secondary dialects with full DB runtime commands and 18 generic lint rules. No GUI or rich generic execution engine.
 
 **vs Atlas**: Atlas drives migration from a "desired state" declaration. migraguard focuses on preventing release-level operational incidents via explicit CI gates, plus parallel releases via DAG. Choose Atlas for declarative schema generation; choose migraguard for teams writing DDL directly with incident guardrails.
 
@@ -701,7 +704,7 @@ migraguard takes a different approach: it encapsulates domain-specific semantic 
 
 ### Deterministic checks first
 
-Anything that can be validated mechanically is validated deterministically: AST-based lint rules (39 for PostgreSQL), checksum-based tamper detection, schema drift comparison, idempotency verification on shadow databases, and expand/contract phase enforcement.
+Anything that can be validated mechanically is validated deterministically: AST-based lint rules (40 for PostgreSQL), checksum-based tamper detection, schema drift comparison, idempotency verification on shadow databases, and expand/contract phase enforcement.
 
 ### Semantic audit and code generation inside the toolchain
 
@@ -802,8 +805,8 @@ No. `verify` creates a temporary shadow DB, applies migrations twice, then drops
 | DB state management (PostgreSQL) | [pg](https://github.com/brianc/node-postgres) |
 | DB state management (MySQL) | [mysql2](https://github.com/sidorares/node-mysql2) (optional peer dep) |
 | DB state management (SQLite) | [better-sqlite3](https://github.com/WiseLibs/better-sqlite3) (optional peer dep) |
-| SQL lint / parser (PostgreSQL) | [libpg-query](https://github.com/pganalyze/libpg-query) — 39 built-in rules |
-| SQL lint / parser (MySQL, SQLite) | [node-sql-parser](https://github.com/taozhi8833998/node-sql-parser) — 17 generic rules |
+| SQL lint / parser (PostgreSQL) | [libpg-query](https://github.com/pganalyze/libpg-query) — 40 built-in rules |
+| SQL lint / parser (MySQL, SQLite) | [node-sql-parser](https://github.com/taozhi8833998/node-sql-parser) — 18 generic rules |
 | LLM integration | [agent-contracts-runtime](https://www.npmjs.com/package/agent-contracts-runtime) (optional peer dep) |
 | Agent DSL | [agent-contracts](https://www.npmjs.com/package/agent-contracts) — agent/task/workflow definitions |
 | CLI contract | [cli-contracts](https://www.npmjs.com/package/cli-contracts) — machine-readable interface spec |

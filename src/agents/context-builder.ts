@@ -2,6 +2,9 @@ import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import type { MigraguardConfig } from "../config.js";
 import { resolveFromConfig } from "../config.js";
+import { findEntry, loadMetadata } from "../metadata.js";
+import { generateFileName } from "../naming.js";
+import { style } from "../output.js";
 import { scanMigrations } from "../scanner.js";
 import type { MigrationFile } from "../scanner.js";
 import { ALL_RULES, runRules } from "../rules/index.js";
@@ -11,6 +14,9 @@ const MAX_CONTEXT_BYTES = 16 * 1024;
 
 function capContext(context: string): string {
   if (context.length > MAX_CONTEXT_BYTES) {
+    console.error(style.yellow(
+      `Warning: the input is too long; the LLM sees only the first 16KB of ${Math.ceil(context.length / 1024)}KB.`,
+    ));
     return context.slice(0, MAX_CONTEXT_BYTES) + "\n\n-- (context truncated at 16KB)";
   }
   return context;
@@ -234,14 +240,14 @@ export async function buildImplementContext(
     `- Schema file: ${config.schemaFile}`,
   );
 
-  const now = new Date();
-  const pad = (n: number, len = 2) => String(n).padStart(len, "0");
-  const ts = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}_${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
-  const slug = description.toLowerCase().replace(/\s+/g, "_").replace(/[^a-z0-9_]/g, "").slice(0, 50);
+  const migrations = await scanMigrations(config, { allowNoDirectory: true });
+  const slug = description.toLowerCase().replace(/\s+/g, "_").replace(/[^a-z0-9_]/g, "").slice(0, 50) || "migration";
+  const suggested = generateFileName(slug, config.naming, { existingParsed: migrations.map((f) => f.parsed) });
   sections.push(
-    `## Current UTC Context\n\n` +
-    `Current UTC timestamp: ${ts}\n` +
-    `Suggested file name: ${ts}__${slug}.sql`,
+    `## File Name\n\n` +
+    `Every file name must match the pattern ${config.naming.pattern} (timestamp: ${config.naming.timestamp}; ` +
+    `description: letters, digits and underscores).\n` +
+    `Suggested file name: ${suggested}`,
   );
 
   const schemaPath = resolveFromConfig(config, config.schemaFile);
@@ -257,14 +263,9 @@ export async function buildImplementContext(
     // schema.sql not available; proceed without
   }
 
-  try {
-    const files = await scanMigrations(config);
-    if (files.length > 0) {
-      const recent = files.slice(-5).map((f) => `- ${f.fileName}`).join("\n");
-      sections.push(`## Recent Migration Files (naming reference)\n\n${recent}`);
-    }
-  } catch {
-    // migration scan failed; proceed without
+  if (migrations.length > 0) {
+    const recent = migrations.slice(-5).map((f) => `- ${f.fileName}`).join("\n");
+    sections.push(`## Recent Migration Files (naming reference)\n\n${recent}`);
   }
 
   return capContext(sections.join("\n\n"));
@@ -321,22 +322,16 @@ export async function buildAuditWorkflowContext(
     } else {
       sections.push("## Migration Files\n\nNo migration files found.");
     }
-  } catch {
-    sections.push("## Migration Files\n\nCould not read migration directory.");
+  } catch (err: unknown) {
+    sections.push(`## Migration Files\n\nCould not read the migrations: ${(err as Error).message}`);
   }
 
   const schemaPath = resolveFromConfig(config, config.schemaFile);
   try {
     const schema = await readFile(schemaPath, "utf-8");
-    const hasPgDump = schema.includes("pg_dump") || schema.includes("PostgreSQL database dump");
-    const hasMysqlDump = schema.includes("mysqldump") || schema.includes("MySQL dump");
-    const hasMachineHeader = hasPgDump || hasMysqlDump || schema.includes("sqlite3 .schema");
-    const firstLine = schema.split("\n")[0] ?? "";
     sections.push(
       `## Schema File (${config.schemaFile})\n\n` +
-      `- Size: ${schema.length} bytes\n` +
-      `- Machine-generated header detected: ${hasMachineHeader ? "YES" : "NO — possible manual edit"}\n` +
-      `- First line: ${firstLine.slice(0, 120)}`,
+      `- Size: ${schema.length} bytes`,
     );
   } catch {
     sections.push(
@@ -373,27 +368,22 @@ export async function buildAuditWorkflowContext(
     }
   }
 
-  const metadataPath = resolveFromConfig(config, config.metadataFile);
   try {
-    const raw = await readFile(metadataPath, "utf-8");
-    const meta = JSON.parse(raw) as { files?: Array<{ fileName: string }> };
-    const metaFiles = (meta.files ?? []).map((f) => f.fileName);
+    const metadata = await loadMetadata(config);
     const diskFiles = migrationFiles.map((f) => f.fileName);
-    const missingFromDisk = metaFiles.filter((f) => !diskFiles.includes(f));
-    const extraOnDisk = diskFiles.filter((f) => !metaFiles.includes(f));
+    const missingFromDisk = metadata.migrations.map((m) => m.file).filter((f) => !diskFiles.includes(f));
+    const unrecorded = diskFiles.filter((f) => !findEntry(metadata, f));
     sections.push(
       `## Metadata File (${config.metadataFile})\n\n` +
-      `- Entries in metadata: ${metaFiles.length}\n` +
+      `- Entries in metadata: ${metadata.migrations.length}\n` +
       `- Files on disk: ${diskFiles.length}\n` +
       (missingFromDisk.length > 0
         ? `- Missing from disk: ${missingFromDisk.join(", ")}\n`
         : "") +
-      (extraOnDisk.length > 0
-        ? `- Extra on disk (not in metadata): ${extraOnDisk.join(", ")}\n`
+      (unrecorded.length > 0
+        ? `- New files not yet recorded by squash: ${unrecorded.join(", ")}\n`
         : "") +
-      (missingFromDisk.length === 0 && extraOnDisk.length === 0
-        ? "- Integrity: OK"
-        : "- Integrity: MISMATCH"),
+      (missingFromDisk.length === 0 ? "- Integrity: OK" : "- Integrity: MISMATCH"),
     );
   } catch {
     sections.push(

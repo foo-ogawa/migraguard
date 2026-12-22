@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { buildConfig } from '../src/config.js';
 import { executeSqlFile } from '../src/executor.js';
 import { writeFile, mkdtemp, rm } from 'node:fs/promises';
@@ -49,8 +49,12 @@ describe('executeSqlFile', () => {
   });
 
   it('executeSqlFile returns psql dispatch for postgresql', async () => {
-    const config = buildConfig({ dialect: 'postgresql' }, '/tmp');
-    const result = await executeSqlFile(config, '/nonexistent/file.sql');
-    expect(result.success).toBe(false);
+    const bin = await mkdtemp(join(tmpdir(), 'mg-exec-'));
+    await writeFile(join(bin, 'psql'), '#!/bin/sh\necho "psql $*" >&2\nexit 3\n', { mode: 0o755 });
+    vi.stubEnv('PATH', `${bin}:${process.env['PATH']}`);
+    const result = await executeSqlFile(buildConfig({ dialect: 'postgresql' }, '/tmp'), 'file.sql');
+    vi.unstubAllEnvs();
+    expect(result).toMatchObject({ success: false, stderr: 'psql -v ON_ERROR_STOP=1 -f file.sql\n' });
+    await rm(bin, { recursive: true, force: true });
   });
 });

@@ -1,4 +1,5 @@
-import { parseStatements } from '../sql-ast.js';
+import { nestedStatements, parseStatements, relationName } from '../sql-ast.js';
+import type { RawStatement } from '../sql-ast.js';
 import type { Phase } from '../naming.js';
 
 export interface LintViolation {
@@ -18,6 +19,10 @@ export interface RuleContext {
   createdTables: ReadonlySet<string>;
   lockTimeoutSet: boolean;
   inTransaction: boolean;
+  /** The statement stands in a `DO` block, where a condition or an exception handler can make it idempotent. */
+  inDoBlock: boolean;
+  /** Rule names the file lists in `migraguard:allow` directives. */
+  allowed: ReadonlySet<string>;
 }
 
 export interface RawViolation {
@@ -50,6 +55,11 @@ export function parseAllowDirectives(sql: string): Set<string> {
   return allowed;
 }
 
+/** Whether a `SET` gives the variable a value; `RESET` and `SET ... TO DEFAULT` take it away. */
+export function setsValue(node: Record<string, unknown>): boolean {
+  return node.kind === 'VAR_SET_VALUE';
+}
+
 export async function runRules(
   sql: string,
   rules: LintRule[],
@@ -72,22 +82,26 @@ export async function runRules(
   let lockTimeoutSet = false;
   let inTransaction = false;
 
-  for (const { stmt: s } of stmts) {
+  const all: { stmt: RawStatement; inDoBlock: boolean }[] = [];
+  for (const entry of stmts) {
+    all.push({ stmt: entry.stmt, inDoBlock: false }, ...await nestedStatements(sql, entry));
+  }
 
-    if ('VariableSetStmt' in s) {
-      const name = s.VariableSetStmt.name as string | undefined;
-      if (name === 'lock_timeout') lockTimeoutSet = true;
+  for (const { stmt: s, inDoBlock } of all) {
+    if ('VariableSetStmt' in s && s.VariableSetStmt.name === 'lock_timeout') {
+      lockTimeoutSet = setsValue(s.VariableSetStmt);
     }
 
     if ('TransactionStmt' in s) {
-      const kind = s.TransactionStmt.kind as string | undefined;
-      if (kind === 'TRANS_STMT_BEGIN') inTransaction = true;
-      else if (kind === 'TRANS_STMT_COMMIT' || kind === 'TRANS_STMT_ROLLBACK') inTransaction = false;
+      const { kind, chain } = s.TransactionStmt;
+      if (kind === 'TRANS_STMT_BEGIN' || kind === 'TRANS_STMT_START') inTransaction = true;
+      else if (kind === 'TRANS_STMT_COMMIT' || kind === 'TRANS_STMT_ROLLBACK') inTransaction = chain === true;
+      else if (kind === 'TRANS_STMT_PREPARE') inTransaction = false;
     }
 
     if ('CreateStmt' in s) {
-      const rel = s.CreateStmt.relation as { relname?: string } | undefined;
-      if (rel?.relname) createdTables.add(rel.relname);
+      const name = relationName(s.CreateStmt.relation as { relname?: string; schemaname?: string } | undefined);
+      if (name) createdTables.add(name);
     }
 
     const ctx: RuleContext = {
@@ -95,6 +109,8 @@ export async function runRules(
       createdTables,
       lockTimeoutSet,
       inTransaction,
+      inDoBlock,
+      allowed,
     };
 
     for (const key of Object.keys(s)) {
@@ -113,6 +129,8 @@ export async function runRules(
     createdTables,
     lockTimeoutSet,
     inTransaction,
+    inDoBlock: false,
+    allowed,
   };
   for (const { ruleId, handlers } of visitors) {
     const endHandler = handlers['_End'];

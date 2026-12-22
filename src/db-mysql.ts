@@ -2,6 +2,7 @@ import type { MigraguardConfig } from './config.js';
 import type { MigraguardDbAdapter, MigrationRecord, MigrationStatus, InsertRecordOptions } from './db.js';
 import type { Phase } from './naming.js';
 import type { MigrationClass } from './scanner.js';
+import { KEEP_ALIVE_DELAY_MS } from './db.js';
 
 const ADVISORY_LOCK_KEY = 'migraguard-apply';
 const CONNECTION_TIMEOUT_MS = 10_000;
@@ -26,6 +27,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 interface MysqlConnection {
   execute(sql: string, values?: unknown[]): Promise<[unknown, unknown]>;
   end(): Promise<void>;
+  on(event: 'error', listener: (err: Error) => void): void;
 }
 
 interface MysqlModule {
@@ -35,6 +37,8 @@ interface MysqlModule {
 export class MigraguardDbMysql implements MigraguardDbAdapter {
   private config: MigraguardConfig;
   private connection: MysqlConnection | null = null;
+  private readonly lost = new AbortController();
+  readonly connectionLost: AbortSignal = this.lost.signal;
 
   constructor(config: MigraguardConfig) {
     this.config = config;
@@ -58,7 +62,10 @@ export class MigraguardDbMysql implements MigraguardDbAdapter {
       user: this.config.connection.user,
       password: this.config.connection.password,
       connectTimeout: CONNECTION_TIMEOUT_MS,
+      enableKeepAlive: true,
+      keepAliveInitialDelay: KEEP_ALIVE_DELAY_MS,
     });
+    this.connection.on('error', (err) => this.lost.abort(err));
     try {
       await this.exec(`SET SESSION max_execution_time = ${SESSION_MAX_EXECUTION_TIME_MS}`);
     } catch {
@@ -67,6 +74,7 @@ export class MigraguardDbMysql implements MigraguardDbAdapter {
   }
 
   async close(): Promise<void> {
+    if (this.connectionLost.aborted) return;
     await this.connection?.end();
   }
 
@@ -113,9 +121,7 @@ export class MigraguardDbMysql implements MigraguardDbAdapter {
 
   async getAllRecords(): Promise<MigrationRecord[]> {
     const rows = await this.queryRows(
-      `SELECT file_name, checksum, status, applied_at, resolved_at,
-              migration_class, phase, group_name, tag
-       FROM schema_migrations
+      `SELECT * FROM schema_migrations
        ORDER BY applied_at ASC, id ASC`,
     );
     return rows.map(mapRow);
@@ -123,9 +129,7 @@ export class MigraguardDbMysql implements MigraguardDbAdapter {
 
   async getRecordsForFile(fileName: string): Promise<MigrationRecord[]> {
     const rows = await this.queryRows(
-      `SELECT file_name, checksum, status, applied_at, resolved_at,
-              migration_class, phase, group_name, tag
-       FROM schema_migrations
+      `SELECT * FROM schema_migrations
        WHERE file_name = ?
        ORDER BY applied_at ASC, id ASC`,
       [fileName],

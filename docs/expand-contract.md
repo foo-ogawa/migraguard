@@ -274,7 +274,9 @@ migraguard baseline --keep-since 20260315_100000__rename_username_to_handle
 migraguard apply --from-baseline
 ```
 
-Baseline history is recorded both in `schema.sql` (as comments) and in `metadata.json` (as structured data), providing a complete audit trail of which files were squashed and when.
+`metadata.json` records which files were squashed and when, with their checksums (`baselines`). `schema.sql` holds the schema alone, so `diff` reports no drift after a baseline.
+
+The phases of a group are kept or squashed together. References from the remaining files to squashed ones (`migraguard:depends-on`) stay valid.
 
 Open Migration Groups (not yet `contract_completed`) are never included in a baseline.
 

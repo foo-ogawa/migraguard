@@ -42,12 +42,9 @@ async function loadCustomRules(config: MigraguardConfig): Promise<LintRule[]> {
   if (!dir) return [];
 
   const absDir = resolveFromConfig(config, dir);
-  let entries: string[];
-  try {
-    entries = await readdir(absDir);
-  } catch {
-    return [];
-  }
+  const entries = await readdir(absDir).catch((err: unknown) => {
+    throw new Error(`Could not read lint.customRulesDir "${dir}": ${(err as Error).message}`, { cause: err });
+  });
 
   const rules: LintRule[] = [];
   for (const entry of entries) {
@@ -60,7 +57,7 @@ async function loadCustomRules(config: MigraguardConfig): Promise<LintRule[]> {
         rules.push(rule);
       }
     } catch (err: unknown) {
-      console.error(style.yellow(`Warning: failed to load custom rule from ${entry}: ${(err as Error).message}`));
+      throw new Error(`Could not load the custom rule ${dir}/${entry}: ${(err as Error).message}`, { cause: err });
     }
   }
   return rules;

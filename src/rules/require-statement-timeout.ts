@@ -1,3 +1,4 @@
+import { setsValue } from './engine.js';
 import type { LintRule } from './engine.js';
 
 export const requireStatementTimeout: LintRule = {
@@ -19,7 +20,7 @@ export const requireStatementTimeout: LintRule = {
 
     return {
       VariableSetStmt(node) {
-        if ((node.name as string) === 'statement_timeout') set = true;
+        if (node.name === 'statement_timeout') set = setsValue(node);
       },
       CreateStmt(_node, ctx) { check(ctx); },
       IndexStmt(node, ctx) { if (!node.concurrent) check(ctx); },

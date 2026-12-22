@@ -6,7 +6,7 @@ export const requireIfNotExists: LintRule = {
   create() {
     return {
       CreateStmt(node, ctx) {
-        if (!node.if_not_exists) {
+        if (!node.if_not_exists && !ctx.inDoBlock) {
           const rel = node.relation as { relname?: string } | undefined;
           ctx.report({
             message: `CREATE TABLE ${rel?.relname ?? '(unknown)'} without IF NOT EXISTS`,
@@ -15,7 +15,7 @@ export const requireIfNotExists: LintRule = {
         }
       },
       IndexStmt(node, ctx) {
-        if (!node.if_not_exists) {
+        if (!node.if_not_exists && !ctx.inDoBlock) {
           ctx.report({
             message: 'CREATE INDEX without IF NOT EXISTS',
             hint: 'Use CREATE INDEX ... IF NOT EXISTS for idempotent migrations',
@@ -23,7 +23,7 @@ export const requireIfNotExists: LintRule = {
         }
       },
       DropStmt(node, ctx) {
-        if (!node.missing_ok) {
+        if (!node.missing_ok && !ctx.inDoBlock) {
           ctx.report({
             message: 'DROP without IF EXISTS',
             hint: 'Use DROP ... IF EXISTS for idempotent migrations',

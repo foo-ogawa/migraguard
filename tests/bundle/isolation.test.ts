@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { execSync, execFileSync } from "node:child_process";
-import { mkdtempSync, cpSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, cpSync, writeFileSync, rmSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -41,6 +41,7 @@ describe("bundle-isolation", () => {
   });
 
   it("constructs LLM prompt from isolated directory (--show-prompt)", () => {
+    mkdirSync(join(tempDir, "db", "migrations"), { recursive: true });
     const output = execFileSync(
       "node",
       ["migraguard.bundle.mjs", "audit", "--adapter", "openai", "--show-prompt"],

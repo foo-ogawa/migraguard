@@ -8,7 +8,7 @@ export const expandRequiresIdempotentPattern: LintRule = {
     return {
       CreateStmt(node, ctx) {
         const ifNotExists = node.if_not_exists as boolean | undefined;
-        if (!ifNotExists) {
+        if (!ifNotExists && !ctx.inDoBlock) {
           const rel = node.relation as { relname?: string } | undefined;
           ctx.report({
             message: `CREATE TABLE ${rel?.relname ?? ''} without IF NOT EXISTS in expand phase`,
@@ -18,7 +18,7 @@ export const expandRequiresIdempotentPattern: LintRule = {
       },
       IndexStmt(node, ctx) {
         const ifNotExists = node.if_not_exists as boolean | undefined;
-        if (!ifNotExists) {
+        if (!ifNotExists && !ctx.inDoBlock) {
           const idxname = node.idxname as string | undefined;
           ctx.report({
             message: `CREATE INDEX ${idxname ?? ''} without IF NOT EXISTS in expand phase`,

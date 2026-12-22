@@ -1,7 +1,8 @@
 import { style } from '../output.js';
 import type { MigraguardConfig } from '../config.js';
 import { scanMigrations } from '../scanner.js';
-import { loadMetadata, isDagMode, resolveEditability } from '../metadata.js';
+import { classifyEditability, findInsertedFiles, isDagMode, loadMetadata } from '../metadata.js';
+import { buildDependencyGraphFromFiles, describeCycles } from '../deps.js';
 import { checksumFile } from '../checksum.js';
 
 export interface CheckResult {
@@ -20,7 +21,8 @@ export async function commandCheck(config: MigraguardConfig): Promise<CheckResul
   const recordedFiles = files.filter((f) => metadataMap.has(f.fileName));
   const newFiles = files.filter((f) => !metadataMap.has(f.fileName));
 
-  const { frozen } = await resolveEditability(config, metadata, files);
+  const graph = dag ? await buildDependencyGraphFromFiles(files, config) : null;
+  const { frozen } = classifyEditability(files, metadata, graph);
 
   // 1. Multiple new files check (linear mode only, exclude Class B phase files)
   const newSafeFiles = newFiles.filter((f) => f.migrationClass === 'safe');
@@ -35,15 +37,12 @@ export async function commandCheck(config: MigraguardConfig): Promise<CheckResul
   }
 
   // 2. Mid-sequence insertion (linear mode only)
-  if (!dag && newFiles.length > 0 && recordedFiles.length > 0) {
-    const lastRecordedSortKey = recordedFiles[recordedFiles.length - 1].parsed.sortKey;
-    for (const nf of newFiles) {
-      if (nf.parsed.sortKey < lastRecordedSortKey) {
-        errors.push(
-          `New file "${nf.fileName}" has a timestamp before the last recorded file. ` +
-          `Mid-sequence insertion is not allowed.`,
-        );
-      }
+  if (!dag) {
+    for (const nf of findInsertedFiles(newFiles, recordedFiles)) {
+      errors.push(
+        `New file "${nf.fileName}" has a timestamp before the last recorded file. ` +
+        `Mid-sequence insertion is not allowed.`,
+      );
     }
   }
 
@@ -99,6 +98,9 @@ export async function commandCheck(config: MigraguardConfig): Promise<CheckResul
       errors.push(`Migration group "${groupName}" is missing required expand phase file`);
     }
   }
+
+  // 7. Dependency cycles (DAG mode only) — no order of application exists
+  if (graph) errors.push(...describeCycles(graph));
 
   const ok = errors.length === 0;
 

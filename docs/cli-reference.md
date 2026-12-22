@@ -2,7 +2,7 @@
 
 PostgreSQL-first schema-aware deployment control — idempotent SQL migrations with CI-enforced integrity checks, expand/contract migration orchestration, schema drift detection, and unified gating across database, application, and infrastructure rollouts. MySQL and SQLite supported as secondary dialects.
 
-**Version:** 0.16.31
+**Version:** 0.16.32
 
 ## Table of Contents
 
@@ -134,9 +134,9 @@ migraguard apply --dry-run
 | Option | Aliases | Required | Default | Description |
 |---|---|---|---|---|
 | `--with-drift-check` |  | No | `false` | Check schema drift before apply and update dump after. |
-| `--from-baseline` |  | No | `false` | Apply schema.sql first, then remaining migrations. |
+| `--from-baseline` |  | No | `false` | Build an empty database from schema.sql, then apply the remaining migrations. |
 | `--tag` |  | No |  | Tag to record with applied migrations (e.g. commit hash, release tag). |
-| `--dry-run` | -n | No | `false` | List pending migrations and SQL that would be executed without applying. |
+| `--dry-run` | -n | No | `false` | List the migrations that would be applied, and where the run would stop, without changing the database. |
 
 #### Exit Codes
 
@@ -144,7 +144,7 @@ migraguard apply --dry-run
 
 - **stdout:** format=`text`
 
-**Exit 1:** Apply failed (migration error, drift detected, regression detected, or advisory lock conflict).
+**Exit 1:** Apply failed (migration error, drift detected, regression detected, advisory lock conflict, or lost connection).
 
 - **stderr:** format=`text`
 
@@ -176,7 +176,7 @@ x-agent:
 
 Verify metadata integrity (no DB connection required).
 
-Validates file list and checksums in metadata.json against the actual migration files on disk. Detects tampered, missing, or extra files. Runs offline without a database connection, making it suitable for CI/CD PR checks.
+Validates file list and checksums in metadata.json against the actual migration files on disk. Detects tampered, missing, or extra files, and dependency cycles in the DAG model. Runs offline without a database connection, making it suitable for CI/CD PR checks.
 
 **Usage:**
 
@@ -219,7 +219,7 @@ x-agent:
 
 Squash multiple new migration files into one.
 
-Records the new migration files (those not yet in metadata.json) for release. Files of one release are merged into a single file first — all new files in the linear model, each dependency-connected set in the DAG model — and the merged originals are deleted. Ensures one release = one file, simplifying error recovery and hotfix workflows. A file with nothing to merge with, and every expand/contract phase file, is recorded as-is. With --record-only, every new file is recorded as-is without merging.
+Records the new migration files (those not yet in metadata.json) for release. Files of one release are merged into a single file first — all new files in the linear model, each dependency-connected set in the DAG model — and the merged originals are deleted. Ensures one release = one file, simplifying error recovery and hotfix workflows. A file with nothing to merge with, and every expand/contract phase file, is recorded as-is. With --record-only, every new file is recorded as-is without merging. A fix made to the last recorded file (a leaf in the DAG model) after it was recorded is recorded as well.
 
 **Usage:**
 
@@ -281,7 +281,7 @@ x-agent:
 
 Run built-in safety rules on migration files.
 
-Performs AST-based lint analysis on migration SQL files using libpg-query (39 rules for PostgreSQL) or node-sql-parser (17 generic rules for MySQL/SQLite). Detects unsafe DDL patterns such as missing IF NOT EXISTS, non-concurrent index creation, missing lock timeouts, and prohibited operations. Only files that can still change are linted — files not yet recorded in metadata.json and the editable files (the tail file in the linear model, the leaf nodes in the DAG model); recorded files that can no longer change are not linted.
+Performs AST-based lint analysis on migration SQL files using libpg-query (40 rules for PostgreSQL) or node-sql-parser (18 generic rules for MySQL/SQLite). Detects unsafe DDL patterns such as missing IF NOT EXISTS, non-concurrent index creation, missing lock timeouts, and prohibited operations. Only files that can still change are linted — files not yet recorded in metadata.json and the editable files (the tail file in the linear model, the leaf nodes in the DAG model); recorded files that can no longer change are not linted.
 
 **Usage:**
 
@@ -662,7 +662,7 @@ Displays the current phase state of migration groups. When a group name is speci
 migraguard group-status
 ```
 ```
-migraguard group-status rename_username_to_handle
+migraguard group-status 20260315_100000__rename_username_to_handle
 ```
 
 #### Arguments
@@ -720,7 +720,7 @@ migraguard baseline --dry-run
 
 | Option | Aliases | Required | Default | Description |
 |---|---|---|---|---|
-| `--keep-since` |  | No |  | Keep migration files from this point forward. |
+| `--keep-since` |  | No |  | Migration file or group to keep, with everything dated from it on and the files that depend on it. |
 | `--dry-run` | -n | No | `false` | Show what would be baselined without writing files. |
 
 #### Exit Codes
@@ -766,10 +766,10 @@ Updates the state of a migration group phase. Used by external executors to reco
 **Usage:**
 
 ```
-migraguard advance rename_username_to_handle expand completed
+migraguard advance 20260315_100000__rename_username_to_handle expand completed
 ```
 ```
-migraguard advance rename_username_to_handle backfill running
+migraguard advance 20260315_100000__rename_username_to_handle backfill running
 ```
 
 #### Arguments
@@ -828,10 +828,10 @@ Executes the SQL file for a specific phase of a migration group using the databa
 **Usage:**
 
 ```
-migraguard apply-phase rename_username_to_handle expand
+migraguard apply-phase 20260315_100000__rename_username_to_handle expand
 ```
 ```
-migraguard apply-phase rename_username_to_handle contract
+migraguard apply-phase 20260315_100000__rename_username_to_handle contract
 ```
 
 #### Arguments
@@ -884,7 +884,7 @@ x-agent:
 
 Evaluate deployment gate conditions against migration group states.
 
-Checks whether the current migration group states satisfy the specified deployment gate conditions. Used in CI/CD pipelines to gate deployments on schema state. Conditions use the syntax "group:<name>.<state>", where name is the group directory name or its description part and state is one of: not_applied, expand_applied, backfill_running, backfill_failed, backfill_completed, switch_applied, contract_ready, contract_completed. A condition holds when the group is in that state or a later one (backfill_failed only matches itself). An invalid condition is an error (exit 1).
+Checks whether the current migration group states satisfy the specified deployment gate conditions. Used in CI/CD pipelines to gate deployments on schema state. Conditions use the syntax "group:<name>.<state>", where name is the group directory name or its description part and state is one of: not_applied, expand_applied, backfill_running, backfill_failed, backfill_completed, switch_applied, contract_ready, contract_completed. A condition holds when the group is in that state or a later one (backfill_failed only matches itself). An invalid condition, or a contract file without requiredSchemaState and forbiddenSchemaState, is an error (exit 1).
 
 **Usage:**
 

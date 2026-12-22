@@ -16,10 +16,10 @@ describe('scanner', () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  it('returns empty array when migrationsDir does not exist', async () => {
+  it('rejects a migrationsDir that does not exist unless the first file is being created', async () => {
     const config = buildConfig({ migrationsDir: 'nonexistent' }, tempDir);
-    const files = await scanMigrations(config);
-    expect(files).toEqual([]);
+    await expect(scanMigrations(config)).rejects.toThrow('No migrations directory found: nonexistent');
+    expect(await scanMigrations(config, { allowNoDirectory: true })).toEqual([]);
   });
 
   it('returns empty array when migrationsDir is empty', async () => {
@@ -60,17 +60,14 @@ describe('scanner', () => {
     expect(files[0].fileName).toBe('20260301_120000__create_users.sql');
   });
 
-  it('ignores SQL files that do not match naming pattern', async () => {
+  it('rejects SQL files that do not match naming pattern', async () => {
     const migDir = join(tempDir, 'db', 'migrations');
     await mkdir(migDir, { recursive: true });
     await writeFile(join(migDir, '20260301_120000__valid_name.sql'), 'SELECT 1;');
     await writeFile(join(migDir, 'arbitrary.sql'), 'SELECT 1;');
 
     const config = buildConfig({ migrationsDir: 'db/migrations' }, tempDir);
-    const files = await scanMigrations(config);
-
-    expect(files).toHaveLength(1);
-    expect(files[0].fileName).toBe('20260301_120000__valid_name.sql');
+    await expect(scanMigrations(config)).rejects.toThrow('db/migrations/arbitrary.sql');
   });
 
   it('includes correct filePath', async () => {
@@ -193,7 +190,7 @@ describe('scanner', () => {
       expect(files[3].migrationClass).toBe('safe');
     });
 
-    it('ignores directories that do not match naming pattern', async () => {
+    it('rejects group directories that do not match naming pattern', async () => {
       const migDir = join(tempDir, 'db', 'migrations');
       const invalidDir = join(migDir, 'not_a_migration');
       await mkdir(invalidDir, { recursive: true });
@@ -201,10 +198,7 @@ describe('scanner', () => {
       await writeFile(join(migDir, '20260301_120000__valid.sql'), 'SELECT 1;');
 
       const config = buildConfig({ migrationsDir: 'db/migrations' }, tempDir);
-      const files = await scanMigrations(config);
-
-      expect(files).toHaveLength(1);
-      expect(files[0].fileName).toBe('20260301_120000__valid.sql');
+      await expect(scanMigrations(config)).rejects.toThrow('db/migrations/not_a_migration/');
     });
 
     it('ignores directories with no valid phase files', async () => {

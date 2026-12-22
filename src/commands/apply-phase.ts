@@ -2,7 +2,7 @@ import { style } from '../output.js';
 import type { MigraguardConfig } from '../config.js';
 import type { Phase } from '../naming.js';
 import { PHASE_ORDER } from '../naming.js';
-import { definedPhasesOf, scanMigrations } from '../scanner.js';
+import { definedPhasesOf, groupRecordOptions, scanMigrations } from '../scanner.js';
 import { checksumFile } from '../checksum.js';
 import { createDb } from '../db.js';
 import { executeSqlFile } from '../executor.js';
@@ -65,23 +65,17 @@ export async function commandApplyPhase(
       return { success: true, group, phase };
     }
 
-    const psqlResult = await executeSqlFile(config, file.filePath);
+    const psqlResult = await executeSqlFile(config, file.filePath, { connectionLost: db.connectionLost });
 
     if (psqlResult.success) {
       await db.insertRecord(file.fileName, checksum, 'applied', {
-        migrationClass: 'expand_contract',
-        phase,
-        groupName: group,
-        tag: options.tag,
+        ...groupRecordOptions(file.fileName), tag: options.tag,
       });
       console.log(style.green(`Applied phase "${phase}" for "${group}"`));
       return { success: true, group, phase };
     } else {
       await db.insertRecord(file.fileName, checksum, 'failed', {
-        migrationClass: 'expand_contract',
-        phase,
-        groupName: group,
-        tag: options.tag,
+        ...groupRecordOptions(file.fileName), tag: options.tag,
       });
       const msg = `Failed to apply phase "${phase}" for "${group}": ${psqlResult.stderr}`;
       console.error(style.red(msg));

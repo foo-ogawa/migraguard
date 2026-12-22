@@ -73,9 +73,9 @@ export function createProgram(
     .command("apply")
     .description("Apply pending migrations via native database CLI.")
     .option("--with-drift-check", "Check schema drift before apply and update dump after.", false)
-    .option("--from-baseline", "Apply schema.sql first, then remaining migrations.", false)
+    .option("--from-baseline", "Build an empty database from schema.sql, then apply the remaining migrations.", false)
     .option("--tag <value>", "Tag to record with applied migrations (e.g. commit hash, release tag).")
-    .option("-n, --dry-run", "List pending migrations and SQL that would be executed without applying.", false)
+    .option("-n, --dry-run", "List the migrations that would be applied, and where the run would stop, without changing the database.", false)
     .action(async (opts, cmd) => {
       await handlers.apply(opts, cmd.optsWithGlobals());
     });
@@ -164,7 +164,7 @@ export function createProgram(
   program
     .command("baseline")
     .description("Squash applied migrations into schema.sql baseline.")
-    .option("--keep-since <file...>", "Keep migration files from this point forward.")
+    .option("--keep-since <file...>", "Migration file or group to keep, with everything dated from it on and the files that depend on it.")
     .option("-n, --dry-run", "Show what would be baselined without writing files.", false)
     .action(async (opts, cmd) => {
       await handlers.baseline(opts, cmd.optsWithGlobals());

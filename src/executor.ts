@@ -1,79 +1,141 @@
 import { readFile } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
 import type { MigraguardConfig } from './config.js';
+import { isStartFailure, runWithStdin } from './exec.js';
+import type { CommandResult } from './exec.js';
 import { executePsqlFile } from './psql.js';
-import type { PsqlResult } from './psql.js';
 
-export type SqlExecResult = PsqlResult;
+export type SqlExecResult = CommandResult;
 
+export interface ExecuteOptions {
+  /** Aborts when the connection holding the apply lock is lost; the running SQL is then cancelled. */
+  connectionLost?: AbortSignal;
+}
+
+/**
+ * Runs a SQL file with the native CLI. SQL that fails is reported in the result.
+ * It throws when nothing can be said about the SQL: the CLI could not be started,
+ * or the lock was lost while it ran.
+ */
 export async function executeSqlFile(
   config: MigraguardConfig,
   filePath: string,
+  options?: ExecuteOptions,
 ): Promise<SqlExecResult> {
-  switch (config.dialect) {
-    case 'mysql':
-      return executeMysqlFile(config, filePath);
-    case 'sqlite':
-      return executeSqliteFile(config, filePath);
-    default:
-      return executePsqlFile(config, filePath);
-  }
+  return guarded(filePath, options, async (interrupt) => {
+    switch (config.dialect) {
+      case 'mysql':
+        return runMysql(config, await readFile(filePath, 'utf-8'), interrupt);
+      case 'sqlite':
+        return runSqlite(config, await readFile(filePath, 'utf-8'), interrupt);
+      default:
+        return executePsqlFile(config, filePath, { interrupt });
+    }
+  });
 }
 
-async function executeMysqlFile(
+/**
+ * Creates the objects of a schema dump in an empty database. The dump has been
+ * stripped of the session settings its tool writes for a restore, so they are given
+ * here. Nothing that exists is dropped: a database that already holds one of the
+ * objects makes the restore fail.
+ */
+export async function restoreSchemaFile(
   config: MigraguardConfig,
   filePath: string,
+  options?: ExecuteOptions,
 ): Promise<SqlExecResult> {
-  const args = [
-    `--host=${config.connection.host}`,
-    `--port=${config.connection.port}`,
-    `--user=${config.connection.user}`,
-    `--database=${config.connection.database}`,
-    '--batch',
-  ];
+  return guarded(filePath, options, async (interrupt) => {
+    switch (config.dialect) {
+      case 'mysql': {
+        const schema = withoutInitialDrops(await readFile(filePath, 'utf-8'));
+        return runMysql(config, `SET FOREIGN_KEY_CHECKS=0;\n${schema}`, interrupt);
+      }
+      case 'sqlite': {
+        // sqlite_sequence, sqlite_stat1 and the like: SQLite creates them itself and rejects this statement.
+        const schema = (await readFile(filePath, 'utf-8')).replace(/^CREATE TABLE sqlite_\w+\(.*\);$/gm, '');
+        return runSqlite(config, schema, interrupt);
+      }
+      default: {
+        const pgOptions = `${process.env['PGOPTIONS'] ?? ''} -c check_function_bodies=off`.trim();
+        return executePsqlFile(config, filePath, { interrupt, env: { PGOPTIONS: pgOptions } });
+      }
+    }
+  });
+}
+
+/**
+ * Either the block between two DELIMITER lines, which holds the body of a trigger, or a
+ * DROP TABLE or DROP VIEW that begins a line, however mysqldump or a person wrote it.
+ */
+const BODY_OR_DROP =
+  /^DELIMITER[ \t]+(?!;[ \t]*$)[\s\S]*?^DELIMITER[ \t]+;[ \t]*$|^[ \t]*(?:\/\*!\d+\s+)?DROP\s+(TABLE|VIEW)\s+(?:IF\s+EXISTS\s+)?([^;]*?)\s*(?:\*\/)?\s*;/gim;
+
+/**
+ * mysqldump drops every object before creating it. A view is created twice — a
+ * placeholder first, for the views that read it — so only its first drop goes.
+ */
+export function withoutInitialDrops(schema: string): string {
+  const seenViews = new Set<string>();
+  return schema.replace(BODY_OR_DROP, (text: string, kind: string | undefined, name: string) => {
+    if (!kind) return text;
+    if (kind.toUpperCase() === 'VIEW') {
+      if (seenViews.has(name)) return text;
+      seenViews.add(name);
+    }
+    return '';
+  });
+}
+
+async function guarded(
+  filePath: string,
+  options: ExecuteOptions | undefined,
+  run: (interrupt: AbortSignal | undefined) => Promise<SqlExecResult>,
+): Promise<SqlExecResult> {
+  const lost = options?.connectionLost;
+  if (lost?.aborted) {
+    throw new Error(
+      `The connection holding the apply lock was lost, so ${filePath} was not run. Run the command again.`,
+      { cause: lost.reason },
+    );
+  }
+  const result = await run(lost).catch((err: unknown) => {
+    if (!isStartFailure(err)) throw err;
+    throw new Error(
+      `Could not run ${filePath}: ${(err as Error).message}. ` +
+      'Install the database CLI (psql, mysql or sqlite3) or add it to PATH. Nothing was recorded.',
+      { cause: err },
+    );
+  });
+  if (lost?.aborted) {
+    throw new Error(
+      `The connection holding the apply lock was lost while ${filePath} was running. ` +
+      'The running statement was cancelled and nothing was recorded for the file. ' +
+      'Check what the file changed in the database, then run the command again.',
+      { cause: lost.reason },
+    );
+  }
+  return result;
+}
+
+/** Connection arguments shared by mysql and mysqldump. */
+export function mysqlArgs(config: MigraguardConfig): string[] {
+  const { host, port, user } = config.connection;
+  return [`--host=${host}`, `--port=${port}`, `--user=${user}`];
+}
+
+export function mysqlEnv(config: MigraguardConfig): Record<string, string> {
   const env: Record<string, string> = { ...(process.env as Record<string, string>) };
   if (config.connection.password) {
     env['MYSQL_PWD'] = config.connection.password;
   }
-
-  const sql = await readFile(filePath, 'utf-8');
-  return spawnWithStdin('mysql', args, sql, env);
+  return env;
 }
 
-async function executeSqliteFile(
-  config: MigraguardConfig,
-  filePath: string,
-): Promise<SqlExecResult> {
-  const sql = await readFile(filePath, 'utf-8');
-  return spawnWithStdin('sqlite3', ['-bail', config.connection.database], sql);
+function runMysql(config: MigraguardConfig, sql: string, interrupt?: AbortSignal): Promise<SqlExecResult> {
+  const args = [...mysqlArgs(config), `--database=${config.connection.database}`, '--batch'];
+  return runWithStdin('mysql', args, sql, mysqlEnv(config), interrupt);
 }
 
-export function spawnWithStdin(
-  cmd: string,
-  args: string[],
-  input: string,
-  env?: Record<string, string>,
-): Promise<SqlExecResult> {
-  return new Promise((resolve) => {
-    const proc = spawn(cmd, args, {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: env ?? (process.env as Record<string, string>),
-    });
-
-    let stdout = '';
-    let stderr = '';
-
-    proc.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
-    proc.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
-
-    proc.on('error', (err) => {
-      resolve({ success: false, stdout, stderr: err.message });
-    });
-    proc.on('close', (code) => {
-      resolve({ success: code === 0, stdout, stderr });
-    });
-
-    proc.stdin.write(input);
-    proc.stdin.end();
-  });
+function runSqlite(config: MigraguardConfig, sql: string, interrupt?: AbortSignal): Promise<SqlExecResult> {
+  return runWithStdin('sqlite3', ['-bail', config.connection.database], sql, undefined, interrupt);
 }

@@ -71,7 +71,7 @@ describe('config dialect-aware defaults', () => {
     it('uses SQLite connection defaults', () => {
       const config = buildConfig({ dialect: 'sqlite' }, '/tmp');
       expect(config.dialect).toBe('sqlite');
-      expect(config.connection.database).toBe('./database.sqlite3');
+      expect(config.connection.database).toBe('/tmp/database.sqlite3');
       expect(config.connection.host).toBe('');
       expect(config.connection.port).toBe(0);
     });
@@ -83,12 +83,17 @@ describe('config dialect-aware defaults', () => {
       expect(config.connection.database).toBe('/data/app.db');
     });
 
-    it('allows overriding database via config', () => {
+    it('resolves the configured database from the config file', () => {
       const config = buildConfig({
         dialect: 'sqlite',
         connection: { database: './test.db' },
       }, '/tmp');
-      expect(config.connection.database).toBe('./test.db');
+      expect(config.connection.database).toBe('/tmp/test.db');
+    });
+
+    it('keeps SQLITE_DATABASE relative to the working directory', () => {
+      vi.stubEnv('SQLITE_DATABASE', 'other.db');
+      expect(buildConfig({ dialect: 'sqlite' }, '/tmp').connection.database).toBe('other.db');
     });
   });
 });

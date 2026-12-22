@@ -31,7 +31,11 @@ export async function commandResolve(config: MigraguardConfig, fileName: string,
       return;
     }
 
-    await db.insertRecord(fileName, latestRecord.checksum, 'skipped');
+    await db.insertRecord(fileName, latestRecord.checksum, 'skipped', {
+      migrationClass: latestRecord.migrationClass,
+      phase: latestRecord.phase ?? undefined,
+      groupName: latestRecord.groupName ?? undefined,
+    });
     console.log(style.green(`✓ Resolved: "${fileName}" marked as skipped.`));
     console.log(style.gray(`  Ensure a subsequent forward migration covers the intended changes.`));
   } finally {

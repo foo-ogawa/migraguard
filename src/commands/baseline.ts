@@ -1,9 +1,11 @@
-import { readFile, writeFile, rm } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { style } from '../output.js';
 import type { MigraguardConfig } from '../config.js';
 import { resolveFromConfig } from '../config.js';
 import { scanMigrations } from '../scanner.js';
+import type { MigrationFile } from '../scanner.js';
+import { compareSortKeys } from '../naming.js';
 import { checksumFile } from '../checksum.js';
 import { createDb, latestRecordOf } from '../db.js';
 import type { MigrationRecord } from '../db.js';
@@ -11,9 +13,12 @@ import { dumpSchema } from '../dumper.js';
 import { loadMetadata, saveMetadata } from '../metadata.js';
 import type { MetadataJson, BaselineEntry } from '../metadata.js';
 import {
-  buildDependencyGraph,
+  buildDependencyGraphFromFiles,
   findLeafNodes,
+  findTransitiveDependents,
+  parseSquashedSources,
 } from '../deps.js';
+import type { DependencyGraph } from '../deps.js';
 import { deriveAllGroupStates, isGroupOpen } from '../group-state.js';
 
 export interface BaselineOptions {
@@ -55,20 +60,27 @@ export async function commandBaseline(
     );
 
     const files = await scanMigrations(config);
-    const graph = await buildDependencyGraph(config);
+    const graph = await buildDependencyGraphFromFiles(files, config);
     const keepSince = options?.keepSince ?? [];
 
-    let keepSet: Set<string>;
-    if (keepSince.length === 0) {
-      keepSet = new Set(findLeafNodes(graph));
-    } else {
-      keepSet = computeKeepSet(graph, keepSince, files.map((f) => f.fileName));
+    const unknown = keepSince.filter((name) => !files.some((f) => matchesName(f, name)));
+    if (unknown.length > 0) {
+      const msg = `Cannot baseline: --keep-since names no migration file or group: ${unknown.join(', ')}`;
+      console.error(style.red(msg));
+      return { success: false, squashedFiles: [], remainingLeaves: [], schemaFile: '', error: msg };
     }
 
+    const keepSet = keepSince.length === 0
+      ? new Set(findLeafNodes(graph))
+      : computeKeepSet(graph, keepSince, files);
+
+    // A group is kept or squashed as a whole: its phases are the history of one change.
+    const keptGroups = new Set([
+      ...openGroups,
+      ...files.flatMap((f) => (f.groupName && keepSet.has(f.fileName) ? [f.groupName] : [])),
+    ]);
     for (const file of files) {
-      if (file.groupName && openGroups.has(file.groupName)) {
-        keepSet.add(file.fileName);
-      }
+      if (file.groupName && keptGroups.has(file.groupName)) keepSet.add(file.fileName);
     }
 
     const squashTargets: string[] = [];
@@ -110,18 +122,16 @@ export async function commandBaseline(
     const schemaContent = await dumpSchema(config);
     const schemaPath = resolveFromConfig(config, config.schemaFile);
 
+    const squashedFiles = files.filter((f) => squashTargets.includes(f.fileName));
     const baselineIncludes: { file: string; checksum: string }[] = [];
-    for (const fileName of squashTargets) {
-      const file = files.find((f) => f.fileName === fileName);
-      if (!file) continue;
-      const checksum = await checksumFile(file.filePath, config.dialect);
-      baselineIncludes.push({ file: fileName, checksum });
+    const squashedNames: string[] = [];
+    for (const file of squashedFiles) {
+      baselineIncludes.push({ file: file.fileName, checksum: await checksumFile(file.filePath, config.dialect) });
+      squashedNames.push(file.fileName, ...parseSquashedSources(await readFile(file.filePath, 'utf-8')));
     }
 
     const now = new Date().toISOString();
-    const historyComment = await buildHistoryComment(schemaPath, baselineIncludes, now);
-    const newSchemaContent = historyComment + schemaContent;
-    await writeFile(schemaPath, newSchemaContent, 'utf-8');
+    await writeFile(schemaPath, schemaContent, 'utf-8');
 
     const metadata = await loadMetadata(config);
     const baselineEntry: BaselineEntry = {
@@ -135,23 +145,13 @@ export async function commandBaseline(
     };
     await saveMetadata(config, updatedMetadata);
 
-    for (const fileName of squashTargets) {
-      const file = files.find((f) => f.fileName === fileName);
-      if (!file) continue;
-
-      if (file.groupName) {
-        const groupDirPath = resolveFromConfig(config, `${file.sourceDir}/${file.groupName}`);
-        if (existsSync(groupDirPath)) {
-          await rm(groupDirPath, { recursive: true, force: true });
-        }
-      } else {
-        if (existsSync(file.filePath)) {
-          await rm(file.filePath);
-        }
-      }
+    for (const file of squashedFiles) {
+      await rm(file.filePath);
+      const dir = dirname(file.filePath);
+      if (file.groupName && (await readdir(dir)).length === 0) await rmdir(dir);
     }
 
-    await rewriteDependsOnReferences(config, keepSet, squashTargets);
+    await rewriteDependsOnReferences(files.filter((f) => keepSet.has(f.fileName)), squashedNames);
 
     console.log(style.green(`Baseline completed: ${squashTargets.length} file(s) squashed into ${config.schemaFile}`));
     for (const f of squashTargets) {
@@ -170,108 +170,32 @@ export async function commandBaseline(
   }
 }
 
-function computeKeepSet(
-  graph: { files: string[]; edges: { from: string; to: string }[] },
-  keepSince: string[],
-  allFileNames: string[],
-): Set<string> {
-  const descendants = new Map<string, Set<string>>();
-  for (const file of allFileNames) {
-    descendants.set(file, new Set());
-  }
+function matchesName(file: MigrationFile, name: string): boolean {
+  return file.fileName === name || file.groupName === name;
+}
 
-  const childrenOf = new Map<string, string[]>();
-  for (const f of allFileNames) childrenOf.set(f, []);
-  for (const edge of graph.edges) {
-    childrenOf.get(edge.to)?.push(edge.from);
-  }
-
-  for (const cutpoint of keepSince) {
-    const resolved = allFileNames.find((f) => f === cutpoint || f.startsWith(cutpoint + '/'));
-    if (!resolved) continue;
-
-    const keep = new Set<string>([resolved]);
-    const queue = [resolved];
-    while (queue.length > 0) {
-      const current = queue.pop()!;
-      for (const child of childrenOf.get(current) ?? []) {
-        if (!keep.has(child)) {
-          keep.add(child);
-          queue.push(child);
-        }
-      }
-    }
-    for (const f of keep) {
-      if (!descendants.has(f)) descendants.set(f, new Set());
-      descendants.get(f)!.add(cutpoint);
-    }
-  }
-
+/** The named files and groups, everything dated from them on, and what depends on them. */
+function computeKeepSet(graph: DependencyGraph, keepSince: string[], files: MigrationFile[]): Set<string> {
   const keepSet = new Set<string>();
-  for (const file of allFileNames) {
-    for (const cutpoint of keepSince) {
-      const resolved = allFileNames.find((f) => f === cutpoint || f.startsWith(cutpoint + '/'));
-      if (!resolved) continue;
-
-      if (file === resolved || (descendants.get(file)?.has(cutpoint))) {
-        keepSet.add(file);
+  for (const name of keepSince) {
+    for (const cutpoint of files.filter((f) => matchesName(f, name))) {
+      for (const f of files) {
+        if (compareSortKeys(f.parsed.sortKey, cutpoint.parsed.sortKey) >= 0) keepSet.add(f.fileName);
       }
+      for (const dependent of findTransitiveDependents(graph, cutpoint.fileName)) keepSet.add(dependent);
     }
   }
-
-  for (const cutpoint of keepSince) {
-    const resolved = allFileNames.find((f) => f === cutpoint || f.startsWith(cutpoint + '/'));
-    if (resolved) keepSet.add(resolved);
-  }
-
   return keepSet;
 }
 
-async function buildHistoryComment(
-  schemaPath: string,
-  includes: { file: string; checksum: string }[],
-  date: string,
-): Promise<string> {
-  let existingHistory = '';
-  if (existsSync(schemaPath)) {
-    const content = await readFile(schemaPath, 'utf-8');
-    const startMarker = '-- migraguard:baseline-history\n';
-    const endMarker = '-- migraguard:baseline-history-end\n';
-    const startIdx = content.indexOf(startMarker);
-    const endIdx = content.indexOf(endMarker);
-    if (startIdx !== -1 && endIdx !== -1) {
-      existingHistory = content.substring(startIdx + startMarker.length, endIdx);
-    }
-  }
-
-  let comment = '-- migraguard:baseline-history\n--\n';
-  comment += existingHistory;
-  comment += `-- [baseline ${date}]\n`;
-  for (const inc of includes) {
-    comment += `-- ${inc.file} checksum=${inc.checksum}\n`;
-  }
-  comment += '--\n';
-  comment += '-- migraguard:baseline-history-end\n\n';
-
-  return comment;
-}
-
-async function rewriteDependsOnReferences(
-  config: MigraguardConfig,
-  keepSet: Set<string>,
-  squashedFiles: string[],
-): Promise<void> {
-  const squashedSet = new Set(squashedFiles);
-  const files = await scanMigrations(config);
-
-  for (const file of files) {
-    if (!keepSet.has(file.fileName)) continue;
-
+/** Points the references of the kept files to files that are now part of the baseline. */
+async function rewriteDependsOnReferences(keptFiles: MigrationFile[], squashedNames: string[]): Promise<void> {
+  for (const file of keptFiles) {
     const content = await readFile(file.filePath, 'utf-8');
     let updated = content;
     let changed = false;
 
-    for (const squashed of squashedSet) {
+    for (const squashed of squashedNames) {
       const pattern = new RegExp(
         `(--\\s*migraguard:depends-on\\s+)${escapeRegExp(squashed)}(\\s|$)`,
         'g',

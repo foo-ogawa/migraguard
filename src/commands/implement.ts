@@ -1,8 +1,9 @@
 import { writeFile, mkdir } from "node:fs/promises";
-import { resolve, join, sep } from "node:path";
+import { resolve, join } from "node:path";
 import { style } from "../output.js";
 import type { MigraguardConfig } from "../config.js";
 import { resolveFromConfig } from "../config.js";
+import { parseFileName } from "../naming.js";
 import { buildImplementContext } from "../agents/context-builder.js";
 import {
   runAgentWorkflow,
@@ -63,12 +64,10 @@ export async function commandImplement(
         await mkdir(outDir, { recursive: true });
 
         for (const migration of implData.migrations) {
-          if (!/^[0-9A-Za-z_][0-9A-Za-z_.-]*\.sql$/.test(migration.fileName) || migration.fileName.includes('/') || migration.fileName.includes('\\')) {
-            throw new Error(`Invalid migration file name from LLM output: ${migration.fileName}`);
-          }
-          const resolvedOut = resolve(outDir, migration.fileName);
-          if (!resolvedOut.startsWith(resolve(outDir) + sep)) {
-            throw new Error(`Path traversal detected in migration file name: ${migration.fileName}`);
+          if (!parseFileName(migration.fileName, config.naming)) {
+            throw new Error(
+              `Invalid migration file name from LLM output: ${migration.fileName} does not match naming.pattern "${config.naming.pattern}"`,
+            );
           }
           const outPath = join(outDir, migration.fileName);
           await writeFile(outPath, migration.sql, { encoding: "utf-8", flag: "wx" });
