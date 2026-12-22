@@ -137,8 +137,8 @@ export function mysqlEnv(config: MigraguardConfig): Record<string, string> {
 /**
  * Runs SQL with the mysql client. Its option files are read, for they may hold what the
  * connection needs, such as TLS settings or the character set. Only what decides whether the
- * SQL takes effect is fixed: autocommit, which `init-command` can turn off, and `force`, which
- * hides failures.
+ * SQL takes effect is fixed: autocommit and an open transaction, which `init-command` can turn
+ * off or leave behind, and `force`, which hides failures.
  */
 export async function runMysql(
   config: MigraguardConfig,
@@ -153,14 +153,17 @@ export async function runMysql(
   // On a line of its own, since DELIMITER is only recognized at the start of a line. The client
   // skips a byte order mark only there, too.
   const settings = ['autocommit=1', ...(options?.settings ? [options.settings] : [])].join(', ');
-  const input = `SET ${settings};\n${sql.replace(/^\uFEFF/, '')}`;
+  const input = `COMMIT; SET ${settings};\n${sql.replace(/^\uFEFF/, '')}`;
   const result = await runWithStdin('mysql', args, input, mysqlEnv(config), options?.interrupt);
   return { ...result, stderr: withoutFirstLine(result.stderr) };
 }
 
-/** Gives the line numbers of mysql errors as they are in the file, without the line put before it. */
+/**
+ * Gives the line numbers of mysql errors as they are in the file, without the line put before
+ * it. An error in a file read by `source` says `at line 2 in file: ...` and is right already.
+ */
 function withoutFirstLine(stderr: string): string {
-  return stderr.replace(/^(ERROR(?: \d+ \(\w+\))? at line )(\d+)/gm, (_, prefix: string, line: string) => `${prefix}${Number(line) - 1}`);
+  return stderr.replace(/^(ERROR(?: \d+ \(\w+\))? at line )(\d+)(?=:)/gm, (_, prefix: string, line: string) => `${prefix}${Number(line) - 1}`);
 }
 
 /** Runs SQL with the sqlite3 command; `-init` keeps the commands of the user's sqliterc out of it. */
