@@ -84,7 +84,7 @@ export async function commandNew(
     throw new Error(`Invalid migration name: "${name}". Use only alphanumeric characters and underscores.`);
   }
 
-  const existingFiles = await scanMigrations(config);
+  const existingFiles = await scanMigrations(config, { allowNoDirectory: true });
   const existingParsed = existingFiles.map((f) => f.parsed);
 
   const now = new Date();

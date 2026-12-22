@@ -5,6 +5,7 @@ import type { MigrationStatus } from '../db.js';
 import { createDb } from '../db.js';
 import { deriveGroupState, findIncompletePrerequisite } from '../group-state.js';
 import { definedPhasesOf, scanMigrations } from '../scanner.js';
+import { checksumFile } from '../checksum.js';
 
 export interface AdvanceOptions {
   group: string;
@@ -44,6 +45,12 @@ export async function commandAdvance(
     const previousState = currentState.state;
 
     const files = await scanMigrations(config);
+    if (![...files, ...allRecords].some((f) => f.groupName === group)) {
+      const msg = `Migration group not found: "${group}". Use the full directory name, as group-status shows it.`;
+      console.error(style.red(msg));
+      return { success: false, previousState, newState: previousState, error: msg };
+    }
+
     const incomplete = findIncompletePrerequisite(currentState, phase, definedPhasesOf(files, group));
 
     if (incomplete) {
@@ -61,7 +68,11 @@ export async function commandAdvance(
       return { success: true, previousState, newState: `${phase}:${status}` };
     }
 
-    await db.insertRecord(fileName, '', dbStatus, {
+    // apply compares this checksum with the file, so a later change to it is detected.
+    const file = files.find((f) => f.fileName === fileName);
+    const checksum = file ? await checksumFile(file.filePath, config.dialect) : '';
+
+    await db.insertRecord(fileName, checksum, dbStatus, {
       migrationClass: 'expand_contract',
       phase,
       groupName: group,

@@ -1,17 +1,7 @@
 import { runCapturing } from './exec.js';
 import type { MigraguardConfig } from './config.js';
-
-function buildPgDumpEnv(config: MigraguardConfig): Record<string, string> {
-  const env: Record<string, string> = { ...(process.env as Record<string, string>) };
-  env['PGHOST'] = config.connection.host;
-  env['PGPORT'] = String(config.connection.port);
-  env['PGDATABASE'] = config.connection.database;
-  env['PGUSER'] = config.connection.user;
-  if (config.connection.password) {
-    env['PGPASSWORD'] = config.connection.password;
-  }
-  return env;
-}
+import { mysqlArgs, mysqlEnv } from './executor.js';
+import { pgEnv } from './psql.js';
 
 export async function dumpSchema(config: MigraguardConfig): Promise<string> {
   switch (config.dialect) {
@@ -38,8 +28,7 @@ async function dumpPgSchema(config: MigraguardConfig): Promise<string> {
     const { stdout: out } = await runCapturing(cmd, [...baseArgs, ...dumpArgs]);
     stdout = out;
   } else {
-    const env = buildPgDumpEnv(config);
-    const { stdout: out } = await runCapturing('pg_dump', dumpArgs, env);
+    const { stdout: out } = await runCapturing('pg_dump', dumpArgs, pgEnv(config.connection));
     stdout = out;
   }
 
@@ -50,23 +39,14 @@ async function dumpPgSchema(config: MigraguardConfig): Promise<string> {
 }
 
 async function dumpMysqlSchema(config: MigraguardConfig): Promise<string> {
-  const args = [
-    '--no-data',
-    '--skip-comments',
-    `--host=${config.connection.host}`,
-    `--port=${config.connection.port}`,
-    `--user=${config.connection.user}`,
-    config.connection.database,
-  ];
-  const env: Record<string, string> = { ...(process.env as Record<string, string>) };
-  if (config.connection.password) {
-    env['MYSQL_PWD'] = config.connection.password;
-  }
-
-  const { stdout } = await runCapturing('mysqldump', args, env);
+  const { stdout } = await runCapturing(
+    'mysqldump',
+    ['--no-data', '--skip-comments', ...mysqlArgs(config), config.connection.database],
+    mysqlEnv(config),
+  );
 
   if (config.dump.normalize) {
-    return normalizeMysqlSchema(stdout);
+    return normalizeMysqlSchema(stdout, config.dump.excludeOwners);
   }
   return stdout;
 }
@@ -83,34 +63,67 @@ async function dumpSqliteSchema(config: MigraguardConfig): Promise<string> {
   return stdout;
 }
 
+const PG_DUMP_NOISE = [
+  '--', 'SET ', 'SELECT pg_catalog.', 'COMMENT ON EXTENSION', '\\restrict', '\\unrestrict',
+];
+
 export function normalizeSchema(raw: string): string {
-  const lines = raw.split('\n');
-  const filtered = lines.filter((line) => {
-    if (line.startsWith('--')) return false;
-    if (line.startsWith('SET ')) return false;
-    if (line.startsWith('SELECT pg_catalog.')) return false;
-    if (line.startsWith('COMMENT ON EXTENSION')) return false;
-    if (line.startsWith('\\restrict')) return false;
-    if (line.startsWith('\\unrestrict')) return false;
-    return true;
-  });
+  const inside = linesInsideQuotes(raw);
+  const filtered = raw.split('\n').filter(
+    (line, i) => inside.has(i) || !PG_DUMP_NOISE.some((prefix) => line.startsWith(prefix)),
+  );
 
   return collapseAndTrim(filtered);
 }
 
-function normalizeMysqlSchema(raw: string): string {
-  const lines = raw.split('\n');
-  const filtered = lines.filter((line) => {
+/** Numbers of the lines that begin inside a function body, a string or a quoted name. */
+function linesInsideQuotes(sql: string): Set<number> {
+  const inside = new Set<number>();
+  let line = 0;
+  let counted = 0;
+  const advanceTo = (offset: number, quoted: boolean): void => {
+    for (let nl = sql.indexOf('\n', counted); nl !== -1 && nl < offset; nl = sql.indexOf('\n', nl + 1)) {
+      line++;
+      if (quoted) inside.add(line);
+    }
+    counted = offset;
+  };
+
+  for (const token of sql.matchAll(/--[^\n]*|\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$|'[^']*'|"[^"]*"/g)) {
+    advanceTo(token.index, false);
+    advanceTo(token.index + token[0].length, true);
+  }
+  return inside;
+}
+
+/**
+ * mysqldump wraps two kinds of lines in executable comments: session settings, which are
+ * noise, and parts of the schema — views, triggers, partitions — which are not. Trigger
+ * bodies stand between DELIMITER lines and are kept as they are.
+ */
+export function normalizeMysqlSchema(raw: string, excludeOwners: boolean): string {
+  let inBody = false;
+  const filtered = raw.split('\n').filter((line) => {
+    if (line.startsWith('DELIMITER ')) inBody = line !== 'DELIMITER ;';
+    if (inBody) return true;
     if (line.startsWith('--')) return false;
-    if (line.startsWith('/*')) return false;
-    if (line.startsWith('/*!')) return false;
+    if (/^\/\*!\d+ SET /.test(line)) return false;
+    if (line.startsWith('/*') && !line.startsWith('/*!')) return false;
     if (line.startsWith('SET ')) return false;
     if (line.startsWith('LOCK TABLES')) return false;
     if (line.startsWith('UNLOCK TABLES')) return false;
     return true;
   });
 
-  return collapseAndTrim(filtered);
+  return collapseAndTrim(excludeOwners ? filtered.map(withoutDefiner) : filtered);
+}
+
+/** The account a view or a trigger was created with; it differs between environments. */
+function withoutDefiner(line: string): string {
+  if (!line.startsWith('/*!')) return line;
+  return line
+    .replace(/\/\*!\d+ DEFINER=`(?:[^`]|``)*`@`(?:[^`]|``)*`\*\/ /, '')
+    .replace(/^(\/\*!\d+ )DEFINER=`(?:[^`]|``)*`@`(?:[^`]|``)*` /, '$1');
 }
 
 function normalizeSqliteSchema(raw: string): string {

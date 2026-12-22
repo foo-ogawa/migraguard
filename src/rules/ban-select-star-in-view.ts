@@ -1,5 +1,11 @@
 import type { LintRule } from './engine.js';
 
+/** Looks at each SELECT of a UNION, INTERSECT or EXCEPT. */
+function selectsStar(select: Record<string, unknown>): boolean {
+  const operands = [select.larg, select.rarg] as Array<Record<string, unknown> | undefined>;
+  return hasStarInTargetList(select.targetList) || operands.some((s) => s && selectsStar(s));
+}
+
 function hasStarInTargetList(targetList: unknown): boolean {
   if (!Array.isArray(targetList)) return false;
   for (const item of targetList) {
@@ -23,7 +29,7 @@ export const banSelectStarInView: LintRule = {
         const query = node.query as Record<string, Record<string, unknown>> | undefined;
         const selectStmt = query?.SelectStmt;
         if (!selectStmt) return;
-        if (hasStarInTargetList(selectStmt.targetList)) {
+        if (selectsStar(selectStmt)) {
           const view = node.view as { relname?: string } | undefined;
           ctx.report({
             message: `SELECT * in VIEW "${view?.relname ?? '(unknown)'}"`,
@@ -37,7 +43,7 @@ export const banSelectStarInView: LintRule = {
         const query = node.query as Record<string, Record<string, unknown>> | undefined;
         const selectStmt = query?.SelectStmt;
         if (!selectStmt) return;
-        if (hasStarInTargetList(selectStmt.targetList)) {
+        if (selectsStar(selectStmt)) {
           const into = node.into as { rel?: { relname?: string } } | undefined;
           const name = into?.rel?.relname ?? '(unknown)';
           ctx.report({

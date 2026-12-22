@@ -18,6 +18,7 @@ import { backfillRequiresWhereClause } from './backfill-requires-where-clause.js
 import { backfillBanDdl } from './backfill-ban-ddl.js';
 import { contractRequiresAllowDirective } from './contract-requires-allow-directive.js';
 import { expandRequiresIdempotentPattern } from './expand-requires-idempotent-pattern.js';
+import { banUnterminatedTransaction } from './ban-unterminated-transaction.js';
 import type { GenericLintRule } from '../engine.js';
 
 export const ALL_GENERIC_RULES: GenericLintRule[] = [
@@ -30,6 +31,7 @@ export const ALL_GENERIC_RULES: GenericLintRule[] = [
   banUpdateWithoutWhere,
   banDeleteWithoutWhere,
   banTruncate,
+  banUnterminatedTransaction,
   addingNotNullableField,
   requireCreateOrReplaceView,
   banSelectStarInView,

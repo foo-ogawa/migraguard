@@ -1,34 +1,43 @@
-import { runCapturing } from './exec.js';
-import type { MigraguardConfig } from './config.js';
+import { isStartFailure, runCapturing } from './exec.js';
+import type { CommandResult } from './exec.js';
+import type { ConnectionConfig, MigraguardConfig } from './config.js';
 
-export interface PsqlResult {
-  success: boolean;
-  stdout: string;
-  stderr: string;
-}
+export type PsqlResult = CommandResult;
 
-function buildPsqlEnv(config: MigraguardConfig): Record<string, string> {
+/**
+ * Environment for psql and pg_dump. The connection is always the configured one:
+ * libpq prefers PGSERVICE and PGHOSTADDR to the variables set here, while the
+ * driver that writes schema_migrations does not read them.
+ */
+export function pgEnv(connection: ConnectionConfig, database = connection.database): Record<string, string> {
   const env: Record<string, string> = { ...process.env as Record<string, string> };
-  env['PGHOST'] = config.connection.host;
-  env['PGPORT'] = String(config.connection.port);
-  env['PGDATABASE'] = config.connection.database;
-  env['PGUSER'] = config.connection.user;
-  if (config.connection.password) {
-    env['PGPASSWORD'] = config.connection.password;
+  delete env['PGSERVICE'];
+  delete env['PGHOSTADDR'];
+  env['PGHOST'] = connection.host;
+  env['PGPORT'] = String(connection.port);
+  env['PGDATABASE'] = database;
+  env['PGUSER'] = connection.user;
+  if (connection.password) {
+    env['PGPASSWORD'] = connection.password;
   }
   return env;
 }
 
-export async function executePsqlFile(config: MigraguardConfig, filePath: string): Promise<PsqlResult> {
-  const env = buildPsqlEnv(config);
+export async function executePsqlFile(
+  config: MigraguardConfig,
+  filePath: string,
+  options?: { interrupt?: AbortSignal; env?: Record<string, string> },
+): Promise<PsqlResult> {
   try {
     const { stdout, stderr } = await runCapturing(
       'psql',
       ['-v', 'ON_ERROR_STOP=1', '-f', filePath],
-      env,
+      { ...pgEnv(config.connection), ...options?.env },
+      options?.interrupt,
     );
     return { success: true, stdout, stderr };
   } catch (err: unknown) {
+    if (isStartFailure(err)) throw err;
     const execErr = err as { stdout?: string; stderr?: string };
     return {
       success: false,

@@ -5,8 +5,13 @@ import { join } from 'node:path';
 import pg from 'pg';
 import type { MigraguardConfig, ConnectionConfig } from '../config.js';
 import { scanMigrations } from '../scanner.js';
-import { executeSqlFile, spawnWithStdin } from '../executor.js';
-import { runCapturing } from '../exec.js';
+import type { MigrationFile } from '../scanner.js';
+import { checksumFile } from '../checksum.js';
+import { executeSqlFile, mysqlArgs, mysqlEnv } from '../executor.js';
+import { runCapturing, runWithStdin } from '../exec.js';
+import { decideFileAction } from '../file-action.js';
+import { loadMetadata, resolveEditability } from '../metadata.js';
+import { pgEnv } from '../psql.js';
 import { dumpSchema } from '../dumper.js';
 import { createDb, safeGetAllRecords } from '../db.js';
 import { writeJson, style } from '../output.js';
@@ -40,15 +45,6 @@ function shadowId(): string {
 
 /* ---------- PostgreSQL shadow helpers ---------- */
 
-function buildPgEnv(conn: ConnectionConfig): Record<string, string> {
-  const env: Record<string, string> = { ...(process.env as Record<string, string>) };
-  env['PGHOST'] = conn.host;
-  env['PGPORT'] = String(conn.port);
-  env['PGUSER'] = conn.user;
-  if (conn.password) env['PGPASSWORD'] = conn.password;
-  return env;
-}
-
 async function createPgShadow(conn: ConnectionConfig, dbName: string): Promise<void> {
   const client = new Client({
     host: conn.host, port: conn.port, database: 'postgres',
@@ -73,7 +69,6 @@ async function dropPgShadow(conn: ConnectionConfig, dbName: string): Promise<voi
 
 async function dumpPgSourceToShadow(config: MigraguardConfig, shadowName: string): Promise<void> {
   const conn = config.connection;
-  const env = buildPgEnv(conn);
   const pgDumpCmd = config.dump.pgDumpCommand;
 
   let dumpOutput: string;
@@ -82,17 +77,14 @@ async function dumpPgSourceToShadow(config: MigraguardConfig, shadowName: string
     const { stdout } = await runCapturing(cmd, [...baseArgs, '--no-owner', '--no-privileges']);
     dumpOutput = stdout;
   } else {
-    env['PGDATABASE'] = conn.database;
-    const { stdout } = await runCapturing('pg_dump', ['--no-owner', '--no-privileges'], env);
+    const { stdout } = await runCapturing('pg_dump', ['--no-owner', '--no-privileges'], pgEnv(conn));
     dumpOutput = stdout;
   }
 
   const tmpFile = join(tmpdir(), `migraguard-dump-${randomBytes(4).toString('hex')}.sql`);
   await writeFile(tmpFile, dumpOutput, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
   try {
-    const restoreEnv = buildPgEnv(conn);
-    restoreEnv['PGDATABASE'] = shadowName;
-    await runCapturing('psql', ['-v', 'ON_ERROR_STOP=1', '-f', tmpFile], restoreEnv);
+    await runCapturing('psql', ['-v', 'ON_ERROR_STOP=1', '-f', tmpFile], pgEnv(conn, shadowName));
   } finally {
     await unlink(tmpFile).catch(() => {});
   }
@@ -100,47 +92,29 @@ async function dumpPgSourceToShadow(config: MigraguardConfig, shadowName: string
 
 /* ---------- MySQL shadow helpers ---------- */
 
-async function createMysqlShadow(config: MigraguardConfig, dbName: string): Promise<void> {
-  const args = [
-    `--host=${config.connection.host}`,
-    `--port=${config.connection.port}`,
-    `--user=${config.connection.user}`,
-  ];
-  const env: Record<string, string> = { ...(process.env as Record<string, string>) };
-  if (config.connection.password) env['MYSQL_PWD'] = config.connection.password;
+async function runMysql(config: MigraguardConfig, sql: string, purpose: string, database?: string): Promise<void> {
+  const args = [...mysqlArgs(config), ...(database ? [`--database=${database}`] : [])];
+  const { success, stderr } = await runWithStdin('mysql', args, sql, mysqlEnv(config));
+  if (!success) throw new Error(`Could not ${purpose}: ${stderr.trim()}`);
+}
 
-  const safeName = dbName.replace(/`/g, '``');
-  await spawnWithStdin('mysql', args, `CREATE DATABASE \`${safeName}\`;`, env);
+function quoteMysqlName(name: string): string {
+  return `\`${name.replace(/`/g, '``')}\``;
+}
+
+async function createMysqlShadow(config: MigraguardConfig, dbName: string): Promise<void> {
+  await runMysql(config, `CREATE DATABASE ${quoteMysqlName(dbName)};`, 'create the shadow DB');
 }
 
 async function dropMysqlShadow(config: MigraguardConfig, dbName: string): Promise<void> {
-  const args = [
-    `--host=${config.connection.host}`,
-    `--port=${config.connection.port}`,
-    `--user=${config.connection.user}`,
-  ];
-  const env: Record<string, string> = { ...(process.env as Record<string, string>) };
-  if (config.connection.password) env['MYSQL_PWD'] = config.connection.password;
-
-  const safeName = dbName.replace(/`/g, '``');
-  await spawnWithStdin('mysql', args, `DROP DATABASE IF EXISTS \`${safeName}\`;`, env);
+  await runMysql(config, `DROP DATABASE IF EXISTS ${quoteMysqlName(dbName)};`, 'drop the shadow DB');
 }
 
 async function dumpMysqlSourceToShadow(config: MigraguardConfig, shadowName: string): Promise<void> {
-  const conn = config.connection;
-  const env: Record<string, string> = { ...(process.env as Record<string, string>) };
-  if (conn.password) env['MYSQL_PWD'] = conn.password;
-
-  const { stdout: dumpOutput } = await runCapturing('mysqldump', [
-    `--host=${conn.host}`, `--port=${conn.port}`, `--user=${conn.user}`,
-    conn.database,
-  ], env);
-
-  const restoreArgs = [
-    `--host=${conn.host}`, `--port=${conn.port}`, `--user=${conn.user}`,
-    `--database=${shadowName}`,
-  ];
-  await spawnWithStdin('mysql', restoreArgs, dumpOutput, env);
+  const { stdout } = await runCapturing(
+    'mysqldump', [...mysqlArgs(config), config.connection.database], mysqlEnv(config),
+  );
+  await runMysql(config, stdout, 'restore the current DB to the shadow DB', shadowName);
 }
 
 /* ---------- SQLite shadow helpers ---------- */
@@ -220,18 +194,26 @@ function buildShadowDumpConfig(config: MigraguardConfig, name: string): Migragua
 
 /* ---------- Core verify logic ---------- */
 
-async function getAppliedFiles(config: MigraguardConfig): Promise<Set<string>> {
+/**
+ * The files whose own records and content call for running them. Phases that wait for an
+ * earlier one and files blocked by an open group are included: they run in a later apply.
+ */
+async function findPendingFiles(config: MigraguardConfig, files: MigrationFile[]): Promise<MigrationFile[]> {
   const db = createDb(config);
   try {
     await db.connect();
     const records = await safeGetAllRecords(db);
-    return new Set(
-      records
-        .filter((r) => r.status === 'applied' || r.status === 'skipped')
-        .map((r) => r.fileName),
-    );
-  } catch {
-    return new Set();
+    const { editable } = await resolveEditability(config, await loadMetadata(config), files);
+    const pending: MigrationFile[] = [];
+    for (const file of files) {
+      const action = decideFileAction(
+        records.filter((r) => r.fileName === file.fileName),
+        await checksumFile(file.filePath, config.dialect),
+        editable.has(file.fileName),
+      );
+      if (['apply', 'retry', 'reapply', 'unresolved'].includes(action)) pending.push(file);
+    }
+    return pending;
   } finally {
     await db.close();
   }
@@ -300,13 +282,12 @@ export async function commandVerify(
         await cloneSourceToShadow(config, name);
         log(style.green('  ✓ Schema restored.\n'));
 
-        const appliedFiles = await getAppliedFiles(config);
-        const pendingFiles = verifiableFiles.filter((f) => !appliedFiles.has(f.fileName));
+        const pendingFiles = (await findPendingFiles(config, files)).filter((f) => f.phase !== 'backfill');
 
         if (pendingFiles.length === 0) {
           log(style.green('  All migrations already applied. Nothing to verify.'));
         } else {
-          log(style.gray(`  ${appliedFiles.size} applied, ${pendingFiles.length} pending to verify\n`));
+          log(style.gray(`  ${pendingFiles.length} pending to verify\n`));
           for (const file of pendingFiles) {
             const r = await verifyFile(file, sConfig, sDumpConfig);
             results.push(r);

@@ -1,27 +1,21 @@
 import { readFile, writeFile, unlink } from 'node:fs/promises';
 import { style } from '../output.js';
-import type { MigraguardConfig } from '../config.js';
+import type { MigraguardConfig, NamingConfig } from '../config.js';
 import { resolveFromConfig } from '../config.js';
 import { scanMigrations } from '../scanner.js';
-import { loadMetadata, saveMetadata, addEntry, isDagMode, settleFiles } from '../metadata.js';
+import {
+  addEntry, classifyEditability, findInsertedFiles, isDagMode, loadMetadata, saveMetadata, settleFiles, updateEntry,
+} from '../metadata.js';
 import { checksumString, checksumFile } from '../checksum.js';
-import { compareSortKeys } from '../naming.js';
+import { compareSortKeys, formatFileName } from '../naming.js';
 import type { MigrationFile } from '../scanner.js';
 import type { MetadataJson } from '../metadata.js';
-import { buildDependencyGraph } from '../deps.js';
+import { buildDependencyGraphFromFiles } from '../deps.js';
 import type { DependencyGraph } from '../deps.js';
 
-function buildSquashedFileName(group: MigrationFile[]): string {
+function buildSquashedFileName(group: MigrationFile[], naming: NamingConfig): string {
   const latestTimestamp = group[group.length - 1].parsed.timestamp;
-  const descriptions = group.map((f) => f.parsed.description);
-  const combined = descriptions.join('_and_');
-  const prefix = group[0].parsed.prefix;
-  const ext = '.sql';
-
-  if (prefix) {
-    return `${prefix}_${latestTimestamp}__${combined}${ext}`;
-  }
-  return `${latestTimestamp}__${combined}${ext}`;
+  return formatFileName(latestTimestamp, group.map((f) => f.parsed.description).join('_and_'), naming);
 }
 
 async function squashGroup(
@@ -38,7 +32,7 @@ async function squashGroup(
   }
   const merged = contents.join('\n\n');
 
-  const squashedName = buildSquashedFileName(sorted);
+  const squashedName = buildSquashedFileName(sorted, config.naming);
   const primaryDir = config.migrationsDirs[0];
   const migrationsDir = resolveFromConfig(config, primaryDir);
   const squashedPath = `${migrationsDir}/${squashedName}`;
@@ -75,6 +69,9 @@ export interface SquashOptions {
  * model, each dependency-connected set of new files in the DAG model. A file
  * with nothing to merge with — and every expand/contract phase file, whose
  * phases must stay separate — is recorded as-is.
+ *
+ * A recorded file that may still change (the last one, or a leaf in the DAG model) and
+ * was fixed after it was recorded gets its current checksum.
  */
 export async function commandSquash(config: MigraguardConfig, options?: SquashOptions): Promise<void> {
   const metadata = await loadMetadata(config);
@@ -83,14 +80,29 @@ export async function commandSquash(config: MigraguardConfig, options?: SquashOp
 
   const newFiles = files.filter((f) => !metadataFileSet.has(f.fileName));
 
-  if (newFiles.length === 0) {
+  const graph = isDagMode(metadata, config) ? await buildDependencyGraphFromFiles(files, config) : null;
+  const recorded = files.filter((f) => metadataFileSet.has(f.fileName));
+  const changed = await findChangedEditableFiles(config, metadata, recorded, graph);
+
+  if (newFiles.length === 0 && changed.length === 0) {
     console.log(style.yellow('No new migration files to squash.'));
     return;
   }
 
   const groups = options?.recordOnly
     ? newFiles.map((f) => [f])
-    : await releaseGroups(config, metadata, newFiles);
+    : releaseGroups(newFiles, graph);
+
+  // Files recorded by --record-only have been released already, whatever their dates.
+  if (!graph && !options?.recordOnly) {
+    const inserted = findInsertedFiles(groups.map((group) => group[group.length - 1]), recorded);
+    if (inserted.length > 0) {
+      throw new Error(
+        `Cannot record files with a timestamp before the last recorded file: ${inserted.map((f) => f.fileName).join(', ')}. ` +
+        'Mid-sequence insertion is not allowed; rename them with a later timestamp.',
+      );
+    }
+  }
 
   const settled = options?.recordOnly
     ? settleFiles(metadata, newFiles.map((f) => f.fileName))
@@ -99,12 +111,13 @@ export async function commandSquash(config: MigraguardConfig, options?: SquashOp
   if (options?.dryRun) {
     for (const group of groups) {
       if (group.length >= 2) {
-        console.log(style.cyan(`[dry-run] Would squash ${group.length} file(s) into: ${buildSquashedFileName(group)}`));
+        console.log(style.cyan(`[dry-run] Would squash ${group.length} file(s) into: ${buildSquashedFileName(group, config.naming)}`));
         for (const f of group) console.log(style.cyan(`  ${f.fileName}`));
       } else {
         console.log(style.cyan(`[dry-run] Would record: ${group[0].fileName}`));
       }
     }
+    for (const { file } of changed) console.log(style.cyan(`[dry-run] Would update the checksum of: ${file}`));
     if (settled.modelSince !== metadata.modelSince) {
       console.log(style.cyan(`[dry-run] Would set modelSince: ${settled.modelSince}`));
     }
@@ -112,6 +125,10 @@ export async function commandSquash(config: MigraguardConfig, options?: SquashOp
   }
 
   let currentMeta = settled;
+  for (const { file, checksum } of changed) {
+    currentMeta = updateEntry(currentMeta, file, checksum);
+    console.log(style.green(`Updated the checksum of: ${file}`));
+  }
   for (const group of groups) {
     currentMeta = group.length >= 2
       ? await squashGroup(config, group, currentMeta)
@@ -129,21 +146,39 @@ async function recordFile(config: MigraguardConfig, file: MigrationFile, metadat
   return addEntry(metadata, { file: file.fileName, checksum });
 }
 
-async function releaseGroups(
+/** Recorded files whose content was changed while forward-only still allowed it. */
+async function findChangedEditableFiles(
   config: MigraguardConfig,
   metadata: MetadataJson,
-  newFiles: MigrationFile[],
-): Promise<MigrationFile[][]> {
+  recorded: MigrationFile[],
+  graph: DependencyGraph | null,
+): Promise<{ file: string; checksum: string }[]> {
+  // Seen without the new files: the last recorded file stays open to fixes until they are recorded.
+  const names = new Set(recorded.map((f) => f.fileName));
+  const recordedGraph = graph && {
+    ...graph,
+    files: graph.files.filter((f) => names.has(f)),
+    edges: graph.edges.filter((e) => names.has(e.from) && names.has(e.to)),
+  };
+  const { editable } = classifyEditability(recorded, metadata, recordedGraph);
+
+  const changed: { file: string; checksum: string }[] = [];
+  for (const f of recorded.filter((r) => editable.has(r.fileName))) {
+    const checksum = await checksumFile(f.filePath, config.dialect);
+    if (metadata.migrations.some((m) => m.file === f.fileName && m.checksum !== checksum)) {
+      changed.push({ file: f.fileName, checksum });
+    }
+  }
+  return changed;
+}
+
+function releaseGroups(newFiles: MigrationFile[], graph: DependencyGraph | null): MigrationFile[][] {
   const phaseFiles = newFiles.filter((f) => f.migrationClass === 'expand_contract');
   const safeFiles = newFiles.filter((f) => f.migrationClass === 'safe');
 
-  let safeGroups: MigrationFile[][];
-  if (safeFiles.length === 0) {
-    safeGroups = [];
-  } else if (isDagMode(metadata, config)) {
-    safeGroups = findConnectedComponents(safeFiles, await buildDependencyGraph(config));
-  } else {
-    safeGroups = [safeFiles];
+  let safeGroups: MigrationFile[][] = [];
+  if (safeFiles.length > 0) {
+    safeGroups = graph ? findConnectedComponents(safeFiles, graph) : [safeFiles];
   }
   return [...safeGroups, ...phaseFiles.map((f) => [f])];
 }

@@ -246,8 +246,14 @@ describe('Expand/Contract example — social-app', () => {
         },
       }, tempDir);
 
+      const allowed = await commandLint(cfg);
+      expect(allowed.errors).toBe(0);
+
+      const contract = join(tempDir, 'db', 'migrations', GROUP_NAME, '4_contract.sql');
+      await writeFile(contract, (await readFile(contract, 'utf-8')).replace(/^-- migraguard:allow .*$/m, ''));
       const result = await commandLint(cfg);
-      expect(result.errors).toBeGreaterThan(0);
+      expect(new Set(result.violations.map((v) => `${v.file} ${v.rule}`)))
+        .toEqual(new Set([`${GROUP_NAME}/4_contract.sql contract-requires-allow-directive`]));
     });
   });
 

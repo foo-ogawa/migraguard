@@ -32,7 +32,7 @@ function escapeRegExp(s: string): string {
 function buildTimestampRegex(format: string): string {
   if (isSerialFormat(format)) {
     const width = serialWidth(format);
-    return `(\\d{${width}})`;
+    return `(?<timestamp>\\d{${width}})`;
   }
   let regex = escapeRegExp(format);
   regex = regex.replace(/Y+/g, (m) => `(\\d{${m.length}})`);
@@ -43,9 +43,9 @@ function buildTimestampRegex(format: string): string {
 
   const fullMatch = regex.match(/\(\\d\{\d+\}\)/g);
   if (!fullMatch) {
-    return `(${regex})`;
+    return `(?<timestamp>${regex})`;
   }
-  return `(${regex.replace(/\(\\d\{\d+\}\)/g, (m) => m.slice(1, -1))})`;
+  return `(?<timestamp>${regex.replace(/\(\\d\{\d+\}\)/g, (m) => m.slice(1, -1))})`;
 }
 
 function buildFileNameRegex(naming: NamingConfig): RegExp {
@@ -59,7 +59,7 @@ function buildFileNameRegex(naming: NamingConfig): RegExp {
   );
   regexStr = regexStr.replace(
     escapeRegExp('{description}'),
-    '([a-zA-Z0-9_]+)',
+    '(?<description>[a-zA-Z0-9_]+)',
   );
   regexStr = regexStr.replace(
     escapeRegExp('{prefix}'),
@@ -74,13 +74,7 @@ function buildFileNameRegex(naming: NamingConfig): RegExp {
 
 export function parseFileName(fileName: string, naming: NamingConfig): ParsedFileName | undefined {
   const regex = buildFileNameRegex(naming);
-  const match = fileName.match(regex);
-  if (!match) {
-    return undefined;
-  }
-
-  const timestamp = match[1];
-  const description = match[2];
+  const { timestamp, description } = fileName.match(regex)?.groups ?? {};
   if (!timestamp || !description) {
     return undefined;
   }
@@ -147,8 +141,13 @@ export function generateFileName(
     ts = generateTimestamp(naming.timestamp, options?.now);
   }
 
+  return formatFileName(ts, description, naming);
+}
+
+/** Builds a file name from its parts as `naming.pattern` says; `parseFileName` reads it back. */
+export function formatFileName(timestamp: string, description: string, naming: NamingConfig): string {
   let name = naming.pattern
-    .replace('{timestamp}', ts)
+    .replace('{timestamp}', timestamp)
     .replace('{description}', description)
     .replace('{prefix}', naming.prefix);
 

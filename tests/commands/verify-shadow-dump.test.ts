@@ -15,8 +15,9 @@ vi.mock('pg', () => {
   return { default: { Client } };
 });
 
-vi.mock('../../src/db.js', () => ({
-  createDb: () => ({ connect: async () => { throw new Error('no db'); }, close: async () => {} }),
+vi.mock('../../src/db.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/db.js')>(),
+  createDb: () => ({ connect: async () => {}, close: async () => {} }),
   safeGetAllRecords: async () => [],
 }));
 

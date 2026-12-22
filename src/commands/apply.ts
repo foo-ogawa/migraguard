@@ -3,20 +3,22 @@ import { existsSync } from 'node:fs';
 import { style } from '../output.js';
 import type { MigraguardConfig } from '../config.js';
 import { resolveFromConfig } from '../config.js';
-import { definedPhasesOf, scanMigrations } from '../scanner.js';
+import { definedPhasesOf, groupRecordOptions, scanMigrations } from '../scanner.js';
 import { checksumFile } from '../checksum.js';
-import { createDb, latestRecordOf } from '../db.js';
-import type { MigraguardDbAdapter, MigrationRecord, InsertRecordOptions } from '../db.js';
-import { executeSqlFile } from '../executor.js';
+import { createDb, latestRecordOf, safeGetAllRecords } from '../db.js';
+import type { InsertRecordOptions, MigrationStatus } from '../db.js';
+import { executeSqlFile, restoreSchemaFile } from '../executor.js';
+import type { SqlExecResult } from '../executor.js';
+import { decideFileAction } from '../file-action.js';
+import type { FileAction } from '../file-action.js';
 import { dumpSchema } from '../dumper.js';
 import { loadMetadata, isDagMode, classifyEditability } from '../metadata.js';
-import type { MetadataJson } from '../metadata.js';
 import {
-  buildDependencyGraph,
+  buildDependencyGraphFromFiles,
+  describeCycles,
   topologicalSort,
   findTransitiveDependents,
 } from '../deps.js';
-import type { DependencyGraph } from '../deps.js';
 import {
   deriveGroupState,
   findIncompletePrerequisite,
@@ -31,16 +33,6 @@ export interface ApplyResult {
   errors: string[];
 }
 
-function getPastChecksums(records: MigrationRecord[], latestRecord: MigrationRecord): Set<string> {
-  const past = new Set<string>();
-  for (const r of records) {
-    if (r !== latestRecord) {
-      past.add(r.checksum);
-    }
-  }
-  return past;
-}
-
 export interface ApplyOptions {
   withDriftCheck?: boolean;
   fromBaseline?: boolean;
@@ -51,6 +43,8 @@ export interface ApplyOptions {
 export async function commandApply(config: MigraguardConfig, options?: ApplyOptions): Promise<ApplyResult> {
   const result: ApplyResult = { applied: [], skipped: [], failed: null, blocked: [], errors: [] };
   const driftCheck = options?.withDriftCheck ?? false;
+  const dryRun = options?.dryRun ?? false;
+  const tag = options?.tag;
   let held = false;
 
   if (driftCheck) {
@@ -69,72 +63,64 @@ export async function commandApply(config: MigraguardConfig, options?: ApplyOpti
   }
 
   const metadata = await loadMetadata(config);
-  const dag = isDagMode(metadata, config);
-
-  let graph: DependencyGraph | null = null;
-
-  if (dag) {
-    graph = await buildDependencyGraph(config);
-  }
+  const files = await scanMigrations(config);
+  const graph = isDagMode(metadata, config) ? await buildDependencyGraphFromFiles(files, config) : null;
+  const cycles = graph ? describeCycles(graph) : [];
+  if (cycles.length > 0) throw new Error(cycles.join('\n'));
+  const orderedFileNames = (graph && topologicalSort(graph)) ?? files.map((f) => f.fileName);
 
   const db = createDb(config);
 
   try {
     await db.connect();
-    await db.ensureTable();
     await db.acquireAdvisoryLock();
 
-    if (options?.fromBaseline) {
-      await applyFromBaseline(config, db, metadata, result, options?.tag);
-    }
-
-    const files = await scanMigrations(config);
-    if (files.length === 0 && !options?.fromBaseline) {
-      console.log(style.yellow('No migration files found.'));
+    // The schema dump holds schema_migrations as well, so it goes first.
+    if (options?.fromBaseline && !await restoreBaselineSchema(config, db.connectionLost, dryRun, result)) {
       return result;
     }
-    if (files.length === 0) return result;
+    if (!dryRun) await db.ensureTable();
 
-    const allRecords = await db.getAllRecords();
-    const recordsByFile = new Map<string, MigrationRecord[]>();
-    for (const r of allRecords) {
-      const list = recordsByFile.get(r.fileName) ?? [];
-      list.push(r);
-      recordsByFile.set(r.fileName, list);
+    const records = await safeGetAllRecords(db);
+
+    // Records are kept here as they are written: the lock keeps other runs out, and a dry run
+    // sees the records a real run would have written.
+    const record = async (
+      fileName: string, checksum: string, status: MigrationStatus, opts: InsertRecordOptions,
+    ): Promise<void> => {
+      if (!dryRun) await db.insertRecord(fileName, checksum, status, opts);
+      const appliedAt = records.reduce((t, r) => (r.appliedAt > t ? r.appliedAt : t), new Date());
+      records.push({
+        fileName, checksum, status, appliedAt,
+        resolvedAt: null,
+        migrationClass: opts.migrationClass ?? 'safe',
+        phase: opts.phase ?? null,
+        groupName: opts.groupName ?? null,
+        tag: opts.tag ?? null,
+      });
+    };
+
+    if (options?.fromBaseline && metadata.baselines) {
+      const included = metadata.baselines.flatMap((b) => b.includes);
+      for (const inc of included) {
+        await record(inc.file, inc.checksum, 'applied', { ...groupRecordOptions(inc.file), tag });
+        if (!dryRun) result.applied.push(inc.file);
+      }
+      console.log(dryRun
+        ? style.cyan(`[dry-run] ${included.length} baselined file(s) would be recorded as applied`)
+        : style.green(`  ✓ Recorded ${included.length} baselined file(s)`));
     }
 
-    let orderedFileNames: string[];
-    if (dag && graph) {
-      const sorted = topologicalSort(graph);
-      orderedFileNames = sorted ?? files.map((f) => f.fileName);
-    } else {
-      orderedFileNames = files.map((f) => f.fileName);
+    if (files.length === 0) {
+      if (!options?.fromBaseline) console.log(style.yellow('No migration files found.'));
+      return result;
     }
 
     const fileMap = new Map(files.map((f) => [f.fileName, f]));
-
-    if (options?.dryRun) {
-      const pending: string[] = [];
-      for (const fileName of orderedFileNames) {
-        const fileRecords = recordsByFile.get(fileName) ?? [];
-        const latestRecord = latestRecordOf(fileRecords);
-        if (!latestRecord || latestRecord.status === 'failed') {
-          pending.push(fileName);
-        }
-      }
-      if (pending.length === 0) {
-        console.log(style.green('All migrations are up to date.'));
-      } else {
-        console.log(style.cyan(`[dry-run] ${pending.length} migration(s) would be applied:`));
-        for (const f of pending) {
-          console.log(style.cyan(`  ${f}`));
-        }
-      }
-      return result;
-    }
-
     const { editable } = classifyEditability(files, metadata, graph);
     const blockedSet = new Set<string>();
+    const executed: string[] = [];
+    const stopped: string[] = [];
 
     for (const fileName of orderedFileNames) {
       const file = fileMap.get(fileName);
@@ -146,42 +132,44 @@ export async function commandApply(config: MigraguardConfig, options?: ApplyOpti
         continue;
       }
 
-      if (file.migrationClass === 'expand_contract' && file.phase === 'backfill') {
+      if (file.phase === 'backfill') {
         result.skipped.push(fileName);
         continue;
       }
 
-      if (file.migrationClass === 'expand_contract' && file.groupName && file.phase) {
-        if (file.phase !== 'expand') {
-          const state = deriveGroupState(await db.getAllRecords(), file.groupName);
-          if (!isPhaseComplete(state, file.phase)) {
-            const incomplete = findIncompletePrerequisite(
-              state, file.phase, definedPhasesOf(files, file.groupName),
-            );
-            // The contract removes what the running application may still read, so it waits
-            // for a later run than the phases before it.
-            const advancedInThisRun = file.phase === 'contract' &&
-              result.applied.some((f) => fileMap.get(f)?.groupName === file.groupName);
-            if (incomplete || advancedInThisRun) {
-              result.skipped.push(fileName);
-              held = true;
-              console.log(style.yellow(`  − skipped: ${fileName} — ${
-                incomplete ? `${incomplete} is not completed` : 'an earlier phase was applied in this run'
-              }`));
-              if (incomplete === 'backfill') {
-                console.log(style.yellow(
-                  `    Run the backfill, then record it: migraguard advance ${file.groupName} backfill completed`,
-                ));
-              }
-              continue;
+      if (file.groupName && file.phase && file.phase !== 'expand') {
+        const state = deriveGroupState(records, file.groupName);
+        if (!isPhaseComplete(state, file.phase)) {
+          const incomplete = findIncompletePrerequisite(
+            state, file.phase, definedPhasesOf(files, file.groupName),
+          );
+          // The contract removes what the running application may still read, so it waits
+          // for a later run than the phases before it.
+          const advancedInThisRun = file.phase === 'contract' &&
+            executed.some((f) => fileMap.get(f)?.groupName === file.groupName);
+          if (incomplete || advancedInThisRun) {
+            result.skipped.push(fileName);
+            held = true;
+            console.log(style.yellow(`  − skipped: ${fileName} — ${
+              incomplete ? `${incomplete} is not completed` : 'an earlier phase was applied in this run'
+            }`));
+            if (incomplete === 'backfill') {
+              console.log(style.yellow(
+                `    Run the backfill, then record it: migraguard advance ${file.groupName} backfill completed`,
+              ));
+            } else if (incomplete && state.phases[incomplete]?.status === 'skipped') {
+              console.log(style.yellow(
+                `    ${incomplete} was resolved without being applied. Once its changes are in the database, ` +
+                `record it: migraguard advance ${file.groupName} ${incomplete} completed`,
+              ));
             }
+            continue;
           }
         }
       }
 
-      const fileRecords = recordsByFile.get(file.fileName) ?? [];
-      const latestRecord = latestRecordOf(fileRecords);
-      const unapplied = latestRecord?.status !== 'applied';
+      const fileRecords = records.filter((r) => r.fileName === fileName);
+      const unapplied = latestRecordOf(fileRecords)?.status !== 'applied';
 
       if (graph && (file.migrationClass === 'safe' || unapplied)) {
         const groups = new Set(
@@ -190,42 +178,42 @@ export async function commandApply(config: MigraguardConfig, options?: ApplyOpti
             .flatMap((e) => fileMap.get(e.to)?.groupName ?? [])
             .filter((name) => name !== file.groupName),
         );
-        if (groups.size > 0) {
-          const records = await db.getAllRecords();
-          if ([...groups].some((name) => deriveGroupState(records, name).state !== 'contract_completed')) {
-            result.blocked.push(fileName);
-            console.log(style.yellow(`  ⊘ blocked (group not completed): ${fileName}`));
-            if (unapplied) {
-              for (const dep of findTransitiveDependents(graph, fileName)) blockedSet.add(dep);
-            }
-            continue;
+        if ([...groups].some((name) => deriveGroupState(records, name).state !== 'contract_completed')) {
+          result.blocked.push(fileName);
+          console.log(style.yellow(`  ⊘ blocked (group not completed): ${fileName}`));
+          if (unapplied) {
+            for (const dep of findTransitiveDependents(graph, fileName)) blockedSet.add(dep);
           }
+          continue;
         }
       }
 
-      const currentChecksum = await checksumFile(file.filePath, config.dialect);
-      const isEditable = editable.has(file.fileName);
+      const checksum = await checksumFile(file.filePath, config.dialect);
+      const action = decideFileAction(fileRecords, checksum, editable.has(fileName));
+      const error = await runFileAction(action, fileName, result, async () => {
+        const execution: SqlExecResult = dryRun
+          ? { success: true, stdout: '', stderr: '' }
+          : await executeSqlFile(config, file.filePath, { connectionLost: db.connectionLost });
+        await record(fileName, checksum, execution.success ? 'applied' : 'failed', {
+          ...groupRecordOptions(fileName), tag,
+        });
+        if (execution.success) executed.push(fileName);
+        return execution;
+      }, dryRun);
 
-      const insertOpts: InsertRecordOptions | undefined =
-        file.migrationClass === 'expand_contract'
-          ? { migrationClass: 'expand_contract', phase: file.phase, groupName: file.groupName, tag: options?.tag }
-          : options?.tag ? { tag: options.tag } : undefined;
-
-      const applyResult = await processFile(
-        config, db, file.filePath, file.fileName,
-        fileRecords, latestRecord, currentChecksum, isEditable,
-        result, insertOpts,
-      );
-
-      if (applyResult === 'error') {
-        if (dag && graph) {
-          const dependents = findTransitiveDependents(graph, file.fileName);
-          for (const dep of dependents) blockedSet.add(dep);
-        } else {
-          break;
-        }
+      if (error) {
+        stopped.push(error);
+        if (!graph) break;
+        for (const dep of findTransitiveDependents(graph, fileName)) blockedSet.add(dep);
       }
     }
+
+    if (dryRun) {
+      printDryRun(executed, stopped, held);
+      return { ...result, skipped: [], blocked: [], failed: null };
+    }
+    result.applied.push(...executed);
+    result.errors.push(...stopped);
   } finally {
     await db.close();
   }
@@ -253,143 +241,101 @@ export async function commandApply(config: MigraguardConfig, options?: ApplyOpti
   return result;
 }
 
-type FileAction = 'ok' | 'error';
+const RUN_LABELS = {
+  apply: { note: '', done: 'applied', failed: 'failed', error: 'Failed to apply' },
+  retry: { note: 'retrying failed', done: 'applied (retry)', failed: 'retry failed', error: 'Retry failed for' },
+  reapply: { note: 're-applying (changed)', done: 'applied (re-apply)', failed: 're-apply failed', error: 'Re-apply failed for' },
+} as const;
 
-async function processFile(
-  config: MigraguardConfig,
-  db: MigraguardDbAdapter,
-  filePath: string,
+/** Carries out the action for one file. Returns the error that stops the run at it, if any. */
+async function runFileAction(
+  action: FileAction,
   fileName: string,
-  fileRecords: MigrationRecord[],
-  latestRecord: MigrationRecord | undefined,
-  currentChecksum: string,
-  isEditable: boolean,
   result: ApplyResult,
-  insertOpts?: InsertRecordOptions,
-): Promise<FileAction> {
-  if (!latestRecord) {
-    const psqlResult = await executeSqlFile(config, filePath);
-    if (psqlResult.success) {
-      await db.insertRecord(fileName, currentChecksum, 'applied', insertOpts);
-      result.applied.push(fileName);
-      console.log(style.green(`  ✓ applied: ${fileName}`));
-      return 'ok';
-    } else {
-      await db.insertRecord(fileName, currentChecksum, 'failed', insertOpts);
-      result.failed = result.failed ?? fileName;
-      result.errors.push(`Failed to apply ${fileName}: ${psqlResult.stderr}`);
-      console.error(style.red(`  ✗ failed: ${fileName}`));
-      if (psqlResult.stderr) console.error(style.red(`    ${psqlResult.stderr.trim()}`));
-      return 'error';
-    }
-  }
-
-  if (latestRecord.status === 'skipped') {
-    result.skipped.push(fileName);
-    console.log(style.gray(`  − skipped (resolved): ${fileName}`));
-    return 'ok';
-  }
-
-  if (latestRecord.status === 'failed') {
-    if (isEditable) {
-      console.log(style.yellow(`  ↻ retrying failed: ${fileName}`));
-      const psqlResult = await executeSqlFile(config, filePath);
-      if (psqlResult.success) {
-        await db.insertRecord(fileName, currentChecksum, 'applied', insertOpts);
-        result.applied.push(fileName);
-        console.log(style.green(`  ✓ applied (retry): ${fileName}`));
-        return 'ok';
-      } else {
-        await db.insertRecord(fileName, currentChecksum, 'failed', insertOpts);
-        result.failed = result.failed ?? fileName;
-        result.errors.push(`Retry failed for ${fileName}: ${psqlResult.stderr}`);
-        console.error(style.red(`  ✗ retry failed: ${fileName}`));
-        return 'error';
+  execute: () => Promise<SqlExecResult>,
+  dryRun: boolean,
+): Promise<string | undefined> {
+  switch (action) {
+    case 'up-to-date':
+      result.skipped.push(fileName);
+      return undefined;
+    case 'resolved':
+      result.skipped.push(fileName);
+      console.log(style.gray(`  − skipped (resolved): ${fileName}`));
+      return undefined;
+    case 'apply':
+    case 'retry':
+    case 'reapply': {
+      const label = RUN_LABELS[action];
+      if (label.note) console.log(style.yellow(`  ↻ ${label.note}: ${fileName}`));
+      const { success, stderr } = await execute();
+      if (success) {
+        if (!dryRun) console.log(style.green(`  ✓ ${label.done}: ${fileName}`));
+        return undefined;
       }
-    } else {
-      result.failed = result.failed ?? fileName;
-      result.errors.push(
-        `Unresolved failed migration: "${fileName}". ` +
-        `Use "migraguard resolve ${fileName}" or squash to fix.`,
-      );
+      result.failed ??= fileName;
+      console.error(style.red(`  ✗ ${label.failed}: ${fileName}`));
+      if (stderr) console.error(style.red(`    ${stderr.trim()}`));
+      return `${label.error} ${fileName}: ${stderr}`;
+    }
+    case 'unresolved':
+      result.failed ??= fileName;
       console.error(style.red(`  ✗ unresolved: ${fileName}`));
-      return 'error';
-    }
-  }
-
-  if (latestRecord.checksum === currentChecksum) {
-    result.skipped.push(fileName);
-    return 'ok';
-  }
-
-  const pastChecksums = getPastChecksums(fileRecords, latestRecord);
-  if (pastChecksums.has(currentChecksum)) {
-    result.failed = result.failed ?? fileName;
-    result.errors.push(
-      `Ancestor revert detected for "${fileName}": ` +
-      `current checksum matches a past version, not the latest.`,
-    );
-    console.error(style.red(`  ✗ ancestor revert: ${fileName}`));
-    return 'error';
-  }
-
-  if (isEditable) {
-    console.log(style.yellow(`  ↻ re-applying (changed): ${fileName}`));
-    const psqlResult = await executeSqlFile(config, filePath);
-    if (psqlResult.success) {
-      await db.insertRecord(fileName, currentChecksum, 'applied', insertOpts);
-      result.applied.push(fileName);
-      console.log(style.green(`  ✓ applied (re-apply): ${fileName}`));
-      return 'ok';
-    } else {
-      await db.insertRecord(fileName, currentChecksum, 'failed', insertOpts);
-      result.failed = result.failed ?? fileName;
-      result.errors.push(`Re-apply failed for ${fileName}: ${psqlResult.stderr}`);
-      console.error(style.red(`  ✗ re-apply failed: ${fileName}`));
-      return 'error';
-    }
-  } else {
-    result.failed = result.failed ?? fileName;
-    result.errors.push(
-      `Tampering detected: "${fileName}" has been modified ` +
-      `but is not an editable migration file.`,
-    );
-    console.error(style.red(`  ✗ tampered: ${fileName}`));
-    return 'error';
+      return `Unresolved failed migration: "${fileName}". ` +
+        `Use "migraguard resolve ${fileName}" or squash to fix.`;
+    case 'reverted':
+      result.failed ??= fileName;
+      console.error(style.red(`  ✗ ancestor revert: ${fileName}`));
+      return `Ancestor revert detected for "${fileName}": ` +
+        `current checksum matches a past version, not the latest.`;
+    case 'tampered':
+      result.failed ??= fileName;
+      console.error(style.red(`  ✗ tampered: ${fileName}`));
+      return `Tampering detected: "${fileName}" has been modified ` +
+        `but is not an editable migration file.`;
   }
 }
 
-async function applyFromBaseline(
+function printDryRun(executed: string[], stopped: string[], held: boolean): void {
+  if (executed.length > 0) {
+    console.log(style.cyan(`[dry-run] ${executed.length} migration(s) would be applied:`));
+    for (const f of executed) console.log(style.cyan(`  ${f}`));
+  } else if (stopped.length === 0) {
+    console.log(style.green(held
+      ? 'No migrations to apply until the phases above can proceed.'
+      : 'All migrations are up to date.'));
+  }
+  for (const error of stopped) console.log(style.yellow(`[dry-run] apply would stop: ${error}`));
+}
+
+/** Restores schema.sql for `--from-baseline`. Returns whether the run may continue. */
+async function restoreBaselineSchema(
   config: MigraguardConfig,
-  db: MigraguardDbAdapter,
-  metadata: MetadataJson,
+  connectionLost: AbortSignal,
+  dryRun: boolean,
   result: ApplyResult,
-  tag?: string,
-): Promise<void> {
+): Promise<boolean> {
   const schemaPath = resolveFromConfig(config, config.schemaFile);
-  if (!existsSync(schemaPath)) {
-    result.errors.push('No schema.sql found. Cannot apply from baseline.');
-    return;
+  const fail = (message: string): boolean => {
+    result.errors.push(message);
+    console.error(style.red(`  ✗ ${message}`));
+    return false;
+  };
+
+  if (!existsSync(schemaPath)) return fail('No schema.sql found. Cannot apply from baseline.');
+  if (dryRun) {
+    console.log(style.cyan(`[dry-run] ${config.schemaFile} would be applied to the database`));
+    return true;
   }
 
   console.log(style.blue('Applying baseline schema...'));
-  const { executeSqlFile: execSql } = await import('../executor.js');
-  const psqlResult = await execSql(config, schemaPath);
-  if (!psqlResult.success) {
-    result.errors.push(`Failed to apply baseline schema: ${psqlResult.stderr}`);
-    console.error(style.red(`  ✗ baseline schema apply failed`));
-    return;
+  const restored = await restoreSchemaFile(config, schemaPath, { connectionLost });
+  if (!restored.success) {
+    return fail(
+      `Failed to apply baseline schema: ${restored.stderr.trim()}\n` +
+      '    --from-baseline needs an empty database. Nothing was recorded and no migration was applied.',
+    );
   }
   console.log(style.green('  ✓ baseline schema applied'));
-
-  if (metadata.baselines) {
-    const insertOpts = tag ? { tag } : undefined;
-    for (const baseline of metadata.baselines) {
-      for (const inc of baseline.includes) {
-        await db.insertRecord(inc.file, inc.checksum, 'applied', insertOpts);
-        result.applied.push(inc.file);
-      }
-    }
-    console.log(style.green(`  ✓ Recorded ${metadata.baselines.reduce((n, b) => n + b.includes.length, 0)} baselined file(s)`));
-  }
+  return true;
 }

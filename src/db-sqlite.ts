@@ -33,6 +33,8 @@ interface SqliteDatabase {
 export class MigraguardDbSqlite implements MigraguardDbAdapter {
   private config: MigraguardConfig;
   private database: SqliteDatabase | null = null;
+  /** Never aborts: a local file has no connection to lose. */
+  readonly connectionLost: AbortSignal = new AbortController().signal;
 
   constructor(config: MigraguardConfig) {
     this.config = config;
@@ -76,9 +78,7 @@ export class MigraguardDbSqlite implements MigraguardDbAdapter {
 
   async getAllRecords(): Promise<MigrationRecord[]> {
     const rows = this.db().prepare(
-      `SELECT file_name, checksum, status, applied_at, resolved_at,
-              migration_class, phase, group_name, tag
-       FROM schema_migrations
+      `SELECT * FROM schema_migrations
        ORDER BY applied_at ASC, id ASC`,
     ).all();
     return rows.map(mapRow);
@@ -86,9 +86,7 @@ export class MigraguardDbSqlite implements MigraguardDbAdapter {
 
   async getRecordsForFile(fileName: string): Promise<MigrationRecord[]> {
     const rows = this.db().prepare(
-      `SELECT file_name, checksum, status, applied_at, resolved_at,
-              migration_class, phase, group_name, tag
-       FROM schema_migrations
+      `SELECT * FROM schema_migrations
        WHERE file_name = ?
        ORDER BY applied_at ASC, id ASC`,
     ).all(fileName);
@@ -125,13 +123,18 @@ export class MigraguardDbSqlite implements MigraguardDbAdapter {
   }
 }
 
+/** datetime('now') writes UTC without saying so: `YYYY-MM-DD HH:MM:SS`. */
+function parseUtc(value: string): Date {
+  return new Date(`${value.replace(' ', 'T')}Z`);
+}
+
 function mapRow(row: Record<string, unknown>): MigrationRecord {
   return {
     fileName: row['file_name'] as string,
     checksum: row['checksum'] as string,
     status: row['status'] as MigrationStatus,
-    appliedAt: new Date(row['applied_at'] as string),
-    resolvedAt: row['resolved_at'] ? new Date(row['resolved_at'] as string) : null,
+    appliedAt: parseUtc(row['applied_at'] as string),
+    resolvedAt: row['resolved_at'] ? parseUtc(row['resolved_at'] as string) : null,
     migrationClass: (row['migration_class'] as MigrationClass | undefined) ?? 'safe',
     phase: (row['phase'] as Phase | null) ?? null,
     groupName: (row['group_name'] as string | null) ?? null,

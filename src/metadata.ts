@@ -6,6 +6,7 @@ import { resolveFromConfig } from './config.js';
 import type { MigrationClass, MigrationFile } from './scanner.js';
 import { buildDependencyGraphFromFiles, findLeafNodes } from './deps.js';
 import type { DependencyGraph } from './deps.js';
+import { compareSortKeys } from './naming.js';
 
 export interface MigrationEntry {
   file: string;
@@ -144,6 +145,15 @@ export function settleFiles(metadata: MetadataJson, fileNames: string[]): Metada
   const boundary = `${greatest}~`;
   if (metadata.modelSince && metadata.modelSince >= boundary) return metadata;
   return { ...metadata, modelSince: boundary };
+}
+
+/**
+ * Files placed before the last recorded one. The linear model rejects them: databases that
+ * already hold the later file would run them out of order.
+ */
+export function findInsertedFiles(candidates: MigrationFile[], recorded: MigrationFile[]): MigrationFile[] {
+  const last = recorded.at(-1);
+  return last ? candidates.filter((f) => compareSortKeys(f.parsed.sortKey, last.parsed.sortKey) < 0) : [];
 }
 
 export async function resolveEditability(

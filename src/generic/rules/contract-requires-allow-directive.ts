@@ -8,7 +8,8 @@ export const contractRequiresAllowDirective: GenericLintRule = {
     return {
       drop(node, ctx) {
         const keyword = node.keyword as string | undefined;
-        if (keyword === 'table' || keyword === 'index') {
+        const allowed = ctx.allowed.has('ban-drop-table') || (keyword === 'index' && ctx.allowed.has('ban-drop-column'));
+        if ((keyword === 'table' || keyword === 'index') && !allowed) {
           ctx.report({
             message: 'DROP statement in contract phase requires explicit migraguard:allow directive',
             hint: 'Add "-- migraguard:allow ban-drop-table" or similar before this statement',
@@ -19,7 +20,7 @@ export const contractRequiresAllowDirective: GenericLintRule = {
         const exprs = node.expr as Array<Record<string, unknown>> | undefined;
         if (!exprs) return;
         for (const expr of exprs) {
-          if (expr.action === 'drop' && expr.resource === 'column') {
+          if (expr.action === 'drop' && expr.resource === 'column' && !ctx.allowed.has('ban-drop-column')) {
             ctx.report({
               message: 'ALTER TABLE DROP COLUMN in contract phase requires explicit migraguard:allow directive',
               hint: 'Add "-- migraguard:allow ban-drop-column" before this statement',

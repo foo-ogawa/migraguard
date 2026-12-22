@@ -7,7 +7,7 @@ export const requireIfNotExistsMaterializedView: LintRule = {
     return {
       CreateTableAsStmt(node, ctx) {
         if (node.objtype !== 'OBJECT_MATVIEW') return;
-        if (!node.if_not_exists) {
+        if (!node.if_not_exists && !ctx.inDoBlock) {
           const into = node.into as { rel?: { relname?: string } } | undefined;
           const name = into?.rel?.relname ?? '(unknown)';
           ctx.report({

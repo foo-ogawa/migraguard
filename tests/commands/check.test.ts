@@ -41,6 +41,7 @@ describe('commands/check', () => {
 
   it('passes when no files and no metadata', async () => {
     const config = makeConfig();
+    await mkdir(join(tempDir, 'db', 'migrations'), { recursive: true });
     const result = await commandCheck(config);
     expect(result.ok).toBe(true);
   });

@@ -78,6 +78,7 @@ const DEFAULT_PG_LINT_RULES: Record<string, RuleSeverity> = {
   'require-if-not-exists': 'error',
   'require-lock-timeout': 'error',
   'ban-concurrent-index-in-transaction': 'error',
+  'ban-unterminated-transaction': 'error',
   'adding-not-nullable-field': 'error',
   'constraint-missing-not-valid': 'error',
   'require-analyze-after-index': 'error',
@@ -121,6 +122,7 @@ const DEFAULT_GENERIC_LINT_RULES: Record<string, RuleSeverity> = {
   'ban-update-without-where': 'error',
   'ban-delete-without-where': 'error',
   'ban-truncate': 'error',
+  'ban-unterminated-transaction': 'error',
   'adding-not-nullable-field': 'error',
   'require-create-or-replace-view': 'error',
   'ban-select-star-in-view': 'error',
@@ -224,7 +226,12 @@ export function buildConfig(raw: RawConfig, configDir: string): MigraguardConfig
     schemaFile: raw.schemaFile ?? 'db/schema.sql',
     metadataFile: raw.metadataFile ?? 'db/.migraguard/metadata.json',
     naming: { ...DEFAULT_NAMING, ...raw.naming },
-    connection: applyEnvOverrides(connection, dialect),
+    connection: applyEnvOverrides(
+      dialect === 'sqlite'
+        ? { ...connection, database: resolve(configDir, connection.database) }
+        : connection,
+      dialect,
+    ),
     dump: { ...DEFAULT_DUMP, ...raw.dump },
     lint: {
       ...DEFAULT_LINT,

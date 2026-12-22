@@ -40,6 +40,7 @@ import { expandRequiresIdempotentPattern } from './expand-requires-idempotent-pa
 import { backfillRequiresWhereClause } from './backfill-requires-where-clause.js';
 import { backfillBanDdl } from './backfill-ban-ddl.js';
 import { contractRequiresAllowDirective } from './contract-requires-allow-directive.js';
+import { banUnterminatedTransaction } from './ban-unterminated-transaction.js';
 import type { LintRule } from './engine.js';
 
 export const ALL_RULES: LintRule[] = [
@@ -47,6 +48,7 @@ export const ALL_RULES: LintRule[] = [
   requireIfNotExists,
   requireLockTimeout,
   banConcurrentIndexInTransaction,
+  banUnterminatedTransaction,
   addingNotNullableField,
   constraintMissingNotValid,
   requireAnalyzeAfterIndex,

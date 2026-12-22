@@ -12,6 +12,8 @@ export interface GenericRuleContext {
   report(violation: GenericRuleReport): void;
   createdTables: ReadonlySet<string>;
   inTransaction: boolean;
+  /** Rule names the file lists in `migraguard:allow` directives. */
+  allowed: ReadonlySet<string>;
   rawSql: string;
 }
 
@@ -129,6 +131,8 @@ export async function runGenericRules(
       const val = action?.value?.toLowerCase();
       if (val === 'begin' || val === 'start') inTransaction = true;
       else if (val === 'commit' || val === 'rollback') inTransaction = false;
+    } else if (dialect === 'mysql' && ['create', 'alter', 'drop', 'truncate'].includes(type)) {
+      inTransaction = false; // MySQL commits the open transaction before DDL.
     }
 
     const key = stmtKey(stmt);
@@ -138,6 +142,7 @@ export async function runGenericRules(
       report: null as unknown as GenericRuleContext['report'],
       createdTables,
       inTransaction,
+      allowed,
       rawSql: sql,
     };
 
@@ -153,6 +158,7 @@ export async function runGenericRules(
     report: null as unknown as GenericRuleContext['report'],
     createdTables,
     inTransaction,
+    allowed,
     rawSql: sql,
   };
   for (const { ruleId, handlers } of visitors) {
