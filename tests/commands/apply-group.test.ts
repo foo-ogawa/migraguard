@@ -302,5 +302,39 @@ describe.each(['linear', 'dag'] as const)('apply with a migration group (%s mode
       expect(await commandApply(config)).toMatchObject({ applied: [SWITCH], blocked: [dependent, LATER] });
       expect(await commandApply(config)).toMatchObject({ applied: [CONTRACT, dependent, LATER], blocked: [], errors: [] });
     });
+
+    it('holds back another group that depends on an incomplete group', async () => {
+      const second = '20260401_100000__reuse_username';
+      await writePhases('expand', 'backfill', 'switch', 'contract');
+      await mkdir(join(dir, 'migrations', second));
+      await write(`${second}/1_expand.sql`, `-- migraguard:depends-on ${GROUP}:contract
+        ALTER TABLE users ADD COLUMN username INTEGER;`);
+      await write(`${second}/3_switch.sql`, 'CREATE VIEW user_numbers AS SELECT username FROM users;');
+
+      expect(await commandApply(config)).toMatchObject({
+        applied: [BASE, EXPAND], blocked: [`${second}/1_expand.sql`], failed: null, errors: [],
+      });
+      await advance('backfill', 'completed');
+      await commandApply(config);
+      expect(await commandApply(config)).toMatchObject({
+        applied: [CONTRACT, `${second}/1_expand.sql`, `${second}/3_switch.sql`], blocked: [], errors: [],
+      });
+
+      // Once applied, a phase of the second group is checked like any other applied file.
+      await write(`${second}/1_expand.sql`, `-- migraguard:depends-on ${GROUP}:contract
+        ALTER TABLE users ADD COLUMN username TEXT;`);
+      await write(LATER, `-- migraguard:depends-on ${second}\nCREATE TABLE orders (id INTEGER PRIMARY KEY);`);
+      expect((await commandApply(config)).failed).toBe(`${second}/1_expand.sql`);
+    });
+
+    it.each(['backfill', 'switch', 'contract'] as const)(
+      'holds back a file that depends on the %s of a group whose expand failed',
+      async (phase) => {
+        await writePhases('expand', 'backfill', 'switch', 'contract');
+        await write(EXPAND, 'ALTER TABLE users ADD COLUMN;');
+        await write(LATER, `-- migraguard:depends-on ${PHASE_SQL[phase].file}\nCREATE TABLE orders (id INTEGER PRIMARY KEY);`);
+        expect(await commandApply(config)).toMatchObject({ applied: [BASE], failed: EXPAND, blocked: [LATER] });
+      },
+    );
   }
 });

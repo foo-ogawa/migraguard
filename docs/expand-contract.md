@@ -243,7 +243,9 @@ These rules do not apply to Class A migrations or to phases other than their tar
 
 ## Open Group Blocking
 
-When `migraguard apply` runs, it checks for open Migration Groups. Files that depend (via DAG edges) on an open group are **blocked** from being applied until the group reaches terminal state (`contract_completed`). This includes the run that applies the group's `expand`. Files that depend on a blocked file are blocked with it, unless the blocked file is already applied.
+When `migraguard apply` runs in the DAG model, files that depend (via DAG edges) on a Migration Group — including the phases of another group — are **blocked** from being applied until the group reaches terminal state (`contract_completed`). This includes the run that applies the group's `expand`, and a run in which `expand` could not be applied. Files that depend on a blocked file are blocked with it, unless the blocked file is already applied.
+
+A phase of a group must therefore not depend on a file that itself depends on the group: each would wait for the other.
 
 ```
 Example:

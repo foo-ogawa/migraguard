@@ -20,7 +20,6 @@ import type { DependencyGraph } from '../deps.js';
 import {
   deriveGroupState,
   findIncompletePrerequisite,
-  isGroupOpen,
   isPhaseComplete,
 } from '../group-state.js';
 
@@ -182,19 +181,21 @@ export async function commandApply(config: MigraguardConfig, options?: ApplyOpti
 
       const fileRecords = recordsByFile.get(file.fileName) ?? [];
       const latestRecord = latestRecordOf(fileRecords);
+      const unapplied = latestRecord?.status !== 'applied';
 
-      if (file.migrationClass === 'safe' && graph) {
+      if (graph && (file.migrationClass === 'safe' || unapplied)) {
         const groups = new Set(
           graph.edges
             .filter((e) => e.from === fileName)
-            .flatMap((e) => fileMap.get(e.to)?.groupName ?? []),
+            .flatMap((e) => fileMap.get(e.to)?.groupName ?? [])
+            .filter((name) => name !== file.groupName),
         );
         if (groups.size > 0) {
           const records = await db.getAllRecords();
-          if ([...groups].some((name) => isGroupOpen(deriveGroupState(records, name)))) {
+          if ([...groups].some((name) => deriveGroupState(records, name).state !== 'contract_completed')) {
             result.blocked.push(fileName);
-            console.log(style.yellow(`  ⊘ blocked (open group): ${fileName}`));
-            if (latestRecord?.status !== 'applied') {
+            console.log(style.yellow(`  ⊘ blocked (group not completed): ${fileName}`));
+            if (unapplied) {
               for (const dep of findTransitiveDependents(graph, fileName)) blockedSet.add(dep);
             }
             continue;
