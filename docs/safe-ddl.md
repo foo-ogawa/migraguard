@@ -28,7 +28,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_email ON users (email);
 
 **Rules**:
 - `require-concurrent-index` — errors on CREATE INDEX without CONCURRENTLY (skipped for tables created in the same file)
-- `ban-concurrent-index-in-transaction` — errors on CONCURRENTLY inside BEGIN...COMMIT
+- `ban-concurrent-index-in-transaction` — errors on CONCURRENTLY inside BEGIN...COMMIT (or START TRANSACTION)
 
 ## Idempotent Statements (IF NOT EXISTS / IF EXISTS)
 
@@ -166,6 +166,12 @@ ALTER TYPE status ADD VALUE 'archived';
 
 **Rule**: `ban-alter-enum-in-transaction` — errors on ALTER TYPE ... ADD VALUE inside BEGIN...COMMIT.
 
+## Unterminated Transactions
+
+`psql` and `mysql` close the connection at the end of the file, and the server rolls back a transaction that is still open. The file succeeds, but none of its changes remain.
+
+**Rule**: `ban-unterminated-transaction` — errors on a file that ends inside BEGIN or START TRANSACTION.
+
 ## ANALYZE After CREATE INDEX
 
 After creating an index, the query planner may not use it optimally until table statistics are updated. Autovacuum will eventually run ANALYZE, but there is a lag. Explicitly running `ANALYZE <table>` in the migration ensures immediate planner awareness. A bare `ANALYZE;` without a table name scans the entire database and is dangerous in production.
@@ -195,7 +201,7 @@ CREATE OR REPLACE VIEW active_users AS
 
 `DROP VIEW ... CASCADE` silently drops all dependent objects, making impact difficult to trace.
 
-**Rule**: `ban-drop-cascade` — errors on any DROP with CASCADE.
+**Rule**: `ban-drop-cascade` — errors on any DROP with CASCADE, including DROP COLUMN and DROP CONSTRAINT.
 
 ## Materialized Views
 
@@ -308,7 +314,7 @@ Project-specific rules can be added as `.js` / `.mjs` files. Set `lint.customRul
 { "lint": { "customRulesDir": "lint-rules" } }
 ```
 
-Each file must default-export a `LintRule` object. The type is available via `import('migraguard').LintRule`.
+Each file must default-export a `LintRule` object. Files that export no rule (shared helpers) are ignored; a file or a directory that cannot be loaded fails `lint`. The type is available via `import('migraguard').LintRule`.
 
 ### Example: FK Column Naming Convention
 

@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.16.32
+
+### 先に確認が必要な利用者
+
+- **MySQL で `apply --from-baseline` を使う場合**: 0.6.0 〜 0.16.31 は、データのある DB に対して実行すると、`schema.sql` にある表を削除して作り直します（終了コードは 0 でした）。更新するまで、データのある DB に対して実行しないでください。0.16.32 は何も削除せず、既存の表があれば失敗します。
+- **SQLite を使い、設定ファイルと別のフォルダで実行している場合**: `connection.database` の相対パスは、設定ファイルのフォルダを基準に解決します。従来はカレントのフォルダが基準でした。従来の DB を使い続けるには、設定のパスを書き直してください。環境変数 `SQLITE_DATABASE` の基準は変わりません。
+
+### 成功していた CI が、失敗に変わる場合
+
+いずれも、従来は適用・検査がされないまま成功と表示していた状態です。
+
+| 失敗に変わる条件 | 確かめ方 | 直し方 |
+|---|---|---|
+| `migrationsDirs` のフォルダに、命名規則に合わない `.sql` がある（seed や補助の SQL、`20260510__x.sql` のような時刻の無い名前、ハイフンを含む名前）。Migration Group の中の phase 以外の `.sql`、phase のファイルを持つ命名規則に合わないフォルダも同じ | `migraguard check`（該当するファイルを全て表示します） | migration でない SQL は別のフォルダに移す。migration なら名前を直す。従来は適用されていないため、適用してよい内容かを先に確認する |
+| `migrationsDirs` のフォルダが 1 つも存在しない | `migraguard check` | 設定のパスを直すか、フォルダを作る |
+| 別々の `migrationsDirs` に同じ名前のファイルがある | `migraguard check` | 片方の名前を変える。従来は片方が適用されず、もう片方が 2 回適用されていたため、DB の状態を確認する |
+| DAG で、`depends-on`・`dependencies` が存在しないファイルを指す | `migraguard deps` | 名前を直す。`baseline` で `schema.sql` に移したファイルを指す場合は `baseline` と書く |
+| DAG で、依存が循環している | `migraguard deps` | 不要な依存を除く |
+| 未記録か、まだ変更できるファイルが、`BEGIN`・`START TRANSACTION` を閉じずに終わる | `migraguard lint` | `COMMIT;` を加える。PostgreSQL・MySQL では、従来の適用で変更が取り消されているため、DB の状態を確認する |
+| 未記録か、まだ変更できるファイルの、`DO` ブロック・`WITH` の中の文が規則に反する。`RESET` の後に DDL がある、`DROP COLUMN ... CASCADE`、view の `UNION` の `SELECT *`、別のスキーマの表への `CONCURRENTLY` の無い索引も同じ | `migraguard lint` | 表示される案内に従う。意図した操作なら `-- migraguard:allow <規則>` を書く |
+| `lint.customRulesDir` のフォルダ・ファイルを読み込めない | `migraguard lint` | パスか、規則のファイルの誤りを直す |
+| `gate --contract-file` のファイルに `requiredSchemaState`・`forbiddenSchemaState` のどちらも無い | `migraguard gate --contract-file <path>` | キーの名前を直す。片方だけの誤りは検出できない |
+| linear で、記録済みの最後のファイルより前の日時のファイルを `squash` する | `migraguard check` | 後の日時の名前に変える。公開済みのファイルを後から記録する場合は `squash --record-only` を使う |
+| 適用した後に変更したファイルを `verify` する | `migraguard verify` | 再実行できる内容に直す |
+| MySQL の `verify` で、シャドー DB を作成・復元できない | `migraguard verify` | 表示される MySQL のエラーに従い、権限などを直す |
+
+`lint` は、記録済みで変更できないファイルを従来どおり検査しません。
+
+### 結果が変わる場合
+
+- MySQL で view・trigger・partition を使う DB の `schema.sql` は、`migraguard dump` で作り直してください。従来はその定義が欠けていたため、更新の後の `diff` は差を報告します。
+- PostgreSQL で、関数の本体に `SET `・`--` で始まる行がある場合も、同じく `migraguard dump` で作り直してください。
+- 0.16.31 以前の `baseline` の後に `dump` をしていない `schema.sql` は、履歴のコメントのため `diff` が差を報告します（従来と同じ）。`migraguard dump` で直ります。履歴は `metadata.json` にあります。
+- DAG で、同じ view・関数を複数のファイルが作成する場合、参照するファイルは、それより前の最も近い作成者に依存します。後の `CREATE OR REPLACE` だけが作成者の場合は、依存を `depends-on` で指定してください。変更できるファイルの判定（末端のファイル）が変わる場合があります。
+- `naming.pattern` で `{description}` を `{timestamp}` より前に置いている場合、適用の順が日時の順になります（従来は説明の文字順でした）。
+- `baseline --keep-since` は、指定したファイル・グループより後の日時のファイルを全て残します。引数なしの場合も、Migration Group の一部の phase だけを削除しません。
+
+### 修正
+
+- `apply --from-baseline` が、`dump`・`baseline` の作る `schema.sql` を空の DB に適用できない不具合を修正しました（PostgreSQL・MySQL・SQLite）。`schema.sql` の適用に失敗した時は、理由を表示して終了し、残りの migration を適用しません（#127）。
+- `apply --dry-run` が DB を変更しないようにし、一覧を実際の適用と一致させました。適用が停止する箇所も表示します（#128）。
+- ロックを持つ接続が切れた時、実行中の SQL を取り消して終了します。従来は SQL が実行を続け、次の `apply` と同時に実行される場合がありました（#129）。
+- `psql`・`mysql`・`sqlite3` を起動できない時は、failed と記録せずにエラーで終了します（#129）。
+- PostgreSQL で、環境変数 `PGSERVICE`・`PGHOSTADDR` により、migration と記録が別の DB に入る場合がある不具合を修正しました（#129）。
+- `resolve` が Migration Group の状態に反映されない不具合と、`advance <group> switch completed` の後の `apply` が「tampered」で失敗する不具合を修正しました。後者で失敗している DB は、同じ `advance` をもう一度実行すると回復します。存在しないグループの `advance` は失敗します（#130）。
+- `baseline` が、残すべきファイルを削除する不具合を修正しました。存在しない名前の `--keep-since` は失敗します（#131）。
+- `baseline` の直後に `diff` が差を報告する不具合と、`schema.sql` から関数の本体の行・MySQL の view・trigger・partition の定義が欠ける不具合を修正しました。MySQL の `diff` は、連番の現在値（`AUTO_INCREMENT=`）の差を無視します（#132）。
+- 記録済みの最新のファイルを修正した後に `check` が失敗し、直せない不具合を修正しました。`squash` が checksum を更新します。`squash` の出力の名前は `naming.pattern` に従います（#133）。
+- `verify` が、適用後に変更したファイルと、MySQL のシャドー DB の失敗を見逃す不具合を修正しました（#134）。
+- 名前・依存・設定の誤りを無視して成功する不具合を修正しました（#135）。
+- DAG で、後の `CREATE OR REPLACE` により適用の順が逆になる不具合を修正しました（#136）。`deps` が、`IF` を含む正しい `DO` ブロックを解析できないと警告する不具合も修正しました。
+- `lint` の規則を、`DO` ブロック・`WITH` の中の文と、各規則の説明の全ての形に適用します。`contract-requires-allow-directive` は、案内のとおりの `migraguard:allow` があれば成功します。閉じていないトランザクションを報告する規則 `ban-unterminated-transaction` を加えました（#129・#137）。
+- SQLite の `status`・`group-status` の時刻が、時差の分ずれる不具合を修正しました（#138）。
+- `audit-workflow` に渡す `metadata.json`・`schema.sql` の状態の誤りを修正しました。LLM に渡す内容を 16 KB で切った時は、警告を表示します。`implement` は、`naming.pattern` に合わない名前のファイルを書き込みません（#139）。
+
 ## 0.16.31
 
 ### 修正

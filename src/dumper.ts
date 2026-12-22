@@ -14,6 +14,14 @@ export async function dumpSchema(config: MigraguardConfig): Promise<string> {
   }
 }
 
+/**
+ * The part of a schema that `diff` and the drift check compare. MySQL writes the next
+ * AUTO_INCREMENT value into a table's options; it changes with every inserted row.
+ */
+export function comparableSchema(schema: string, dialect: MigraguardConfig['dialect']): string {
+  return dialect === 'mysql' ? schema.replace(/^(\) ENGINE=.*?) AUTO_INCREMENT=\d+/gm, '$1') : schema;
+}
+
 async function dumpPgSchema(config: MigraguardConfig): Promise<string> {
   const pgDumpCmd = config.dump.pgDumpCommand;
 

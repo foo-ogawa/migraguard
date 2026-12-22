@@ -264,8 +264,8 @@ export async function commandVerify(
       log(style.gray('  Mode: incremental (restore current DB, verify pending)\n'));
     }
 
+    await createShadow(config, name);
     try {
-      await createShadow(config, name);
       const sConfig = buildShadowConfig(config, name);
       const sDumpConfig = buildShadowDumpConfig(config, name);
 

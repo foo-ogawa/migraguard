@@ -3,7 +3,7 @@ cli_contracts: 0.1.0
 
 info:
   title: migraguard CLI
-  version: 0.16.31
+  version: 0.16.32
   description: >-
     PostgreSQL-first schema-aware deployment control — idempotent SQL migrations
     with CI-enforced integrity checks, expand/contract migration orchestration,
@@ -156,7 +156,7 @@ command_sets:
               default: false
 
           - name: from-baseline
-            description: Apply schema.sql first, then remaining migrations.
+            description: Build an empty database from schema.sql, then apply the remaining migrations.
             schema:
               type: boolean
               default: false
@@ -168,7 +168,7 @@ command_sets:
 
           - name: dry-run
             aliases: [n]
-            description: List pending migrations and SQL that would be executed without applying.
+            description: List the migrations that would be applied, and where the run would stop, without changing the database.
             schema:
               type: boolean
               default: false
@@ -184,7 +184,7 @@ command_sets:
           '1':
             description: >-
               Apply failed (migration error, drift detected, regression
-              detected, or advisory lock conflict).
+              detected, advisory lock conflict, or lost connection).
             stderr:
               format: text
 
@@ -215,7 +215,7 @@ command_sets:
         description: >-
           Validates file list and checksums in metadata.json against the
           actual migration files on disk. Detects tampered, missing, or
-          extra files. Runs offline without a database connection, making
+          extra files, and dependency cycles in the DAG model. Runs offline without a database connection, making
           it suitable for CI/CD PR checks.
         usage:
           - migraguard check
@@ -256,7 +256,9 @@ command_sets:
           one release = one file, simplifying error recovery and hotfix
           workflows. A file with nothing to merge with, and every
           expand/contract phase file, is recorded as-is. With --record-only,
-          every new file is recorded as-is without merging.
+          every new file is recorded as-is without merging. A fix made to the
+          last recorded file (a leaf in the DAG model) after it was recorded
+          is recorded as well.
         usage:
           - migraguard squash
           - migraguard squash --dry-run
@@ -323,8 +325,8 @@ command_sets:
         summary: Run built-in safety rules on migration files.
         description: >-
           Performs AST-based lint analysis on migration SQL files using
-          libpg-query (39 rules for PostgreSQL) or node-sql-parser
-          (17 generic rules for MySQL/SQLite). Detects unsafe DDL patterns
+          libpg-query (40 rules for PostgreSQL) or node-sql-parser
+          (18 generic rules for MySQL/SQLite). Detects unsafe DDL patterns
           such as missing IF NOT EXISTS, non-concurrent index creation,
           missing lock timeouts, and prohibited operations. Only files that
           can still change are linted — files not yet recorded in
@@ -668,7 +670,7 @@ command_sets:
           Without arguments, shows all groups.
         usage:
           - migraguard group-status
-          - migraguard group-status rename_username_to_handle
+          - migraguard group-status 20260315_100000__rename_username_to_handle
 
         arguments:
           - name: group
@@ -712,7 +714,9 @@ command_sets:
 
         options:
           - name: keep-since
-            description: Keep migration files from this point forward.
+            description: >-
+              Migration file or group to keep, with everything dated from it on
+              and the files that depend on it.
             value_name: file
             repeatable: true
             schema:
@@ -767,8 +771,8 @@ command_sets:
           Valid statuses: running, completed, failed.
           Every earlier phase the group has a file or a record for must be completed.
         usage:
-          - migraguard advance rename_username_to_handle expand completed
-          - migraguard advance rename_username_to_handle backfill running
+          - migraguard advance 20260315_100000__rename_username_to_handle expand completed
+          - migraguard advance 20260315_100000__rename_username_to_handle backfill running
 
         arguments:
           - name: group
@@ -847,8 +851,8 @@ command_sets:
           Valid phases: expand, backfill, switch, contract.
           Every earlier phase the group has a file or a record for must be completed.
         usage:
-          - migraguard apply-phase rename_username_to_handle expand
-          - migraguard apply-phase rename_username_to_handle contract
+          - migraguard apply-phase 20260315_100000__rename_username_to_handle expand
+          - migraguard apply-phase 20260315_100000__rename_username_to_handle contract
 
         arguments:
           - name: group
@@ -924,7 +928,8 @@ command_sets:
           backfill_completed, switch_applied, contract_ready,
           contract_completed. A condition holds when the group is in that
           state or a later one (backfill_failed only matches itself).
-          An invalid condition is an error (exit 1).
+          An invalid condition, or a contract file without
+          requiredSchemaState and forbiddenSchemaState, is an error (exit 1).
         usage:
           - 'migraguard gate --require "group:rename_username_to_handle.expand_applied"'
           - 'migraguard gate --forbid "group:rename_username_to_handle.contract_completed"'

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { normalizeMysqlSchema, normalizeSchema } from '../src/dumper.js';
+import { comparableSchema, normalizeMysqlSchema, normalizeSchema } from '../src/dumper.js';
 
 const FUNCTION = `CREATE FUNCTION public.f() RETURNS void
     LANGUAGE sql
@@ -84,6 +84,14 @@ SET character_set_client = @saved_cs_client;
 /*!50013 DEFINER=\`dev\`@\`%\` SQL SECURITY DEFINER */
 /*!50001 VIEW \`v\` AS select \`t\`.\`id\` AS \`id\` from \`t\` */;
 `;
+
+describe('comparing schemas', () => {
+  it('ignores the counter of a MySQL table, and only that', () => {
+    const table = (options: string) => `CREATE TABLE \`t\` (\n  \`id\` int NOT NULL AUTO_INCREMENT\n) ENGINE=InnoDB${options} DEFAULT CHARSET=utf8mb4;\n`;
+    expect(comparableSchema(table(' AUTO_INCREMENT=5'), 'mysql')).toBe(table(''));
+    expect(comparableSchema(table(' AUTO_INCREMENT=5'), 'mysql')).toContain('NOT NULL AUTO_INCREMENT\n');
+  });
+});
 
 describe('normalizing a mysqldump', () => {
   it('drops the session settings of a table, as earlier versions did', () => {

@@ -113,7 +113,8 @@ Applies pending migrations. Class B (expand/contract) backfill phases are always
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `withDriftCheck` | `boolean` | `false` | Compare DB schema against `schema.sql` before applying |
-| `fromBaseline` | `boolean` | `false` | Apply `schema.sql` first, then record baselined files |
+| `fromBaseline` | `boolean` | `false` | Build an empty database from `schema.sql` and record the baselined files first |
+| `dryRun` | `boolean` | `false` | Print what would run and where the run would stop; the database is not changed and the result is empty |
 
 #### `ApplyResult`
 
@@ -124,6 +125,8 @@ Applies pending migrations. Class B (expand/contract) backfill phases are always
 | `failed` | `string \| null` | First file that failed |
 | `blocked` | `string[]` | Files blocked by dependency failures or open groups |
 | `errors` | `string[]` | Error messages |
+
+The promise rejects when nothing can be said about a file: invalid migration files, a dependency cycle, a native CLI that cannot be started, or a lost connection.
 
 ### `commandApplyPhase(config, options): Promise<ApplyPhaseResult>`
 
@@ -201,6 +204,8 @@ The contract file format:
 }
 ```
 
+The file may hold other keys. One without either of the two is rejected.
+
 Condition syntax: `group:<name>.<state>` where `<name>` is the full group directory name or the description suffix (after `__`), and `<state>` is a `GroupStateName`.
 
 #### `GateResult`
@@ -219,7 +224,7 @@ Squashes applied migrations into `schema.sql`, removing old files and updating `
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `keepSince` | `string[]` | File names to keep (along with their descendants). Defaults to leaf nodes. |
+| `keepSince` | `string[]` | Files or groups to keep, with everything dated from them on and the files that depend on them. An unknown name fails. Defaults to leaf nodes. |
 
 #### `BaselineResult`
 

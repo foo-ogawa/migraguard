@@ -86,6 +86,12 @@ async function guarded(
   run: (interrupt: AbortSignal | undefined) => Promise<SqlExecResult>,
 ): Promise<SqlExecResult> {
   const lost = options?.connectionLost;
+  if (lost?.aborted) {
+    throw new Error(
+      `The connection holding the apply lock was lost, so ${filePath} was not run. Run the command again.`,
+      { cause: lost.reason },
+    );
+  }
   const result = await run(lost).catch((err: unknown) => {
     if (!isStartFailure(err)) throw err;
     throw new Error(

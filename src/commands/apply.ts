@@ -11,7 +11,7 @@ import { executeSqlFile, restoreSchemaFile } from '../executor.js';
 import type { SqlExecResult } from '../executor.js';
 import { decideFileAction } from '../file-action.js';
 import type { FileAction } from '../file-action.js';
-import { dumpSchema } from '../dumper.js';
+import { comparableSchema, dumpSchema } from '../dumper.js';
 import { loadMetadata, isDagMode, classifyEditability } from '../metadata.js';
 import {
   buildDependencyGraphFromFiles,
@@ -51,8 +51,8 @@ export async function commandApply(config: MigraguardConfig, options?: ApplyOpti
     const schemaPath = resolveFromConfig(config, config.schemaFile);
     if (existsSync(schemaPath)) {
       console.log(style.blue('Drift check: comparing DB schema with saved schema...'));
-      const savedSchema = await readFile(schemaPath, 'utf-8');
-      const currentSchema = await dumpSchema(config);
+      const savedSchema = comparableSchema(await readFile(schemaPath, 'utf-8'), config.dialect);
+      const currentSchema = comparableSchema(await dumpSchema(config), config.dialect);
       if (savedSchema !== currentSchema) {
         result.errors.push('Schema drift detected: current DB schema does not match saved schema.sql. Aborting apply.');
         console.error(style.red('✗ Schema drift detected. Aborting apply.'));

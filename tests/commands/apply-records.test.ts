@@ -94,6 +94,15 @@ describe('losing the connection that holds the lock', () => {
   });
 });
 
+describe('a lock that is already lost', () => {
+  it('keeps the next file from being run', async () => {
+    const config = buildConfig({}, project.dir);
+    process.env['PATH'] = '/nonexistent';
+    await expect(executeSqlFile(config, 'x.sql', { connectionLost: AbortSignal.abort() }))
+      .rejects.toThrow('was lost, so x.sql was not run');
+  });
+});
+
 describe('a file that ends inside a transaction', () => {
   const lint = async (dialect: 'postgresql' | 'mysql', sql: string) => {
     await project.write(A, sql);

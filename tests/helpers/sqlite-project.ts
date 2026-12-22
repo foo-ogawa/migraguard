@@ -49,7 +49,7 @@ export class SqliteProject {
   static async create(raw: RawConfig = {}): Promise<SqliteProject> {
     const dir = await mkdtemp(join(tmpdir(), 'migraguard-project-'));
     const config = buildConfig(
-      { dialect: 'sqlite', migrationsDirs: ['migrations'], schemaFile: 'schema.sql', metadataFile: 'metadata.json', connection: { database: 'app.sqlite3' }, ...raw },
+      { dialect: 'sqlite', migrationsDirs: ['migrations'], schemaFile: 'schema.sql', metadataFile: 'metadata.json', connection: { database: join(dir, 'app.sqlite3') }, ...raw },
       dir,
     );
     await mkdir(join(dir, 'migrations'));

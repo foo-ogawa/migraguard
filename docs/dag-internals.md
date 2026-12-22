@@ -61,6 +61,10 @@ A body the parser rejects is not a limit of auto-extraction: the migration is br
 
 Apart from those two, auto-extraction fails silently and `check` passes. Add explicit declarations when in doubt.
 
+### Objects created in more than one file
+
+A reference depends on the closest file before it that creates the object. When no earlier file does, a later file counts only if it creates the object outright: a later `CREATE OR REPLACE` redefines an object that already exists, for example one of the baseline. Declare the dependency explicitly if such a file is really the first creator.
+
 ## Explicit Dependency Declaration
 
 Dependencies that cannot be auto-extracted are explicitly declared via SQL file comments:
@@ -83,6 +87,8 @@ Or declared in `migraguard.config.json`:
   }
 }
 ```
+
+A name must be a migration file, a Migration Group, or one of either that `squash` has merged or `baseline` has moved into `schema.sql` (also written `baseline`). Any other name is an error in every command that builds the DAG.
 
 Auto-extracted and explicit declarations are merged to build the final DAG. Explicit declarations are **composed as additional dependencies** (they cannot reduce dependencies). The final DAG is the union of both.
 
@@ -108,7 +114,7 @@ CI (check):
 ```
 
 **apply in DAG mode**:
-- Files are applied in topological sort order (dependencies first)
+- Files are applied in topological sort order (dependencies first). A dependency cycle is an error in `check` and `apply`
 - Independent files have no ordering constraint
 - On failure: only files depending on the failed file are blocked; independent files are unaffected
 
