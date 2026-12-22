@@ -124,7 +124,7 @@ migraguard apply                              # switch
 migraguard apply                              # contract
 ```
 
-In the DAG model, files that depend on the group are blocked until it is completed and are applied by the last run. In the linear model, the first run also applies the files after the group. If one of them relies on the result of `contract`, it fails there, and it stays failed when more files follow it. In that case, run the steps above from the commit that added the group, then run `apply` from the latest commit.
+In the DAG model, files that depend on the group are blocked until it is completed and are applied by the last run. A group without `4_contract.sql` never completes, so those files stay blocked; if you will not add a contract, record `migraguard advance <group> contract completed`. In the linear model, the first run also applies the files after the group. If one of them relies on the result of `contract`, it fails there, and it stays failed when more files follow it. In that case, run the steps above from the commit that added the group, then run `apply` from the latest commit.
 
 ### Extended schema_migrations Columns
 
