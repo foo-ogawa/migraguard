@@ -5,7 +5,8 @@ import { SqliteProject } from '../helpers/sqlite-project.js';
 import type { nodeSqliteDb } from '../helpers/sqlite-project.js';
 import { buildConfig } from '../../src/config.js';
 import type { RawConfig } from '../../src/config.js';
-import { loadMetadata } from '../../src/metadata.js';
+import { checksumString } from '../../src/checksum.js';
+import { loadMetadata, saveMetadata } from '../../src/metadata.js';
 import { commandApply } from '../../src/commands/apply.js';
 import { commandBaseline } from '../../src/commands/baseline.js';
 import { commandCheck } from '../../src/commands/check.js';
@@ -156,6 +157,59 @@ describe('custom lint rules', () => {
     await mkdir(join(project.dir, 'rules'));
     await writeFile(join(project.dir, 'rules', 'helper.mjs'), 'export const x = 1;');
     await expect(lint()).resolves.toBeDefined();
+  });
+});
+
+describe('a pattern with the description first', () => {
+  const pattern = { naming: { pattern: '{description}.{timestamp}.sql', timestamp: 'YYYYMMDD' } };
+  const [first, second] = ['zebra.20260301.sql', 'apple.20260302.sql'];
+  const sql = (name: string) => `CREATE TABLE IF NOT EXISTS ${name} (id INTEGER);`;
+
+  /** Earlier versions ordered these files by description: apple before zebra, zebra being the last. */
+  async function recordInOldOrder(): Promise<void> {
+    await project.dispose();
+    project = await SqliteProject.create(pattern);
+    const migrations = [];
+    for (const [file, name] of [[second, 'apple'], [first, 'zebra']]) {
+      await project.write(file, sql(name));
+      await commandApply(project.config);
+      migrations.push({ file, checksum: checksumString(sql(name), 'sqlite') });
+    }
+    await saveMetadata(project.config, { migrations });
+    expect(project.records()).toEqual([`${second} applied`, `${first} applied`]);
+  }
+
+  it('applies by date', async () => {
+    await project.dispose();
+    project = await SqliteProject.create(pattern);
+    await project.write(first, sql('zebra'));
+    await project.write(second, sql('apple'));
+    expect((await commandApply(project.config)).applied).toEqual([first, second]);
+  });
+
+  it('continues on a database and a metadata.json written in the order of descriptions', async () => {
+    await recordInOldOrder();
+    expect((await commandCheck(project.config)).errors).toEqual([]);
+    expect(await commandApply(project.config)).toMatchObject({ applied: [], errors: [] });
+
+    await project.write('mango.20260303.sql', sql('mango'));
+    expect((await commandCheck(project.config)).errors).toEqual([]);
+    expect(await commandApply(project.config)).toMatchObject({ applied: ['mango.20260303.sql'], errors: [] });
+  });
+
+  it('needs a new record for a file that was fixed as the last one of the old order', async () => {
+    await recordInOldOrder();
+    const fixed = 'CREATE TABLE IF NOT EXISTS zebra (id INTEGER, fixed TEXT);';
+    await project.write(first, fixed);
+    project.query(`INSERT INTO schema_migrations (file_name, checksum, status) VALUES ('${first}', '${checksumString(fixed, 'sqlite')}', 'applied') RETURNING id`);
+    expect(await commandApply(project.config)).toMatchObject({ applied: [], errors: [] });
+    expect((await commandCheck(project.config)).errors).toEqual([expect.stringContaining(first)]);
+
+    // The remedy the changelog gives: drop the entry, then record the file as it is.
+    const metadata = await loadMetadata(project.config);
+    await saveMetadata(project.config, { ...metadata, migrations: metadata.migrations.filter((m) => m.file !== first) });
+    await commandSquash(project.config, { recordOnly: true });
+    expect((await commandCheck(project.config)).errors).toEqual([]);
   });
 });
 

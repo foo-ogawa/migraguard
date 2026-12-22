@@ -1,4 +1,5 @@
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -22,8 +23,8 @@ export async function nodeSqliteDb(importOriginal: () => Promise<typeof Db>): Pr
   return { ...await importOriginal(), createDb: (config: MigraguardConfig) => new NodeSqliteDb(config) };
 }
 
-/** Does what `sqlite3 -bail <db>` with SQL on stdin and `sqlite3 <db> .schema` do. */
-const SQLITE3_CLI = `#!/usr/bin/env -S node --no-warnings
+/** Stands in for the sqlite3 command where it is not installed: `-bail <db>` with SQL on stdin, and `<db> .schema`. */
+const SQLITE3_CLI = `
 const { DatabaseSync } = require('node:sqlite');
 const args = process.argv.slice(2).filter((a) => a !== '-bail');
 const db = new DatabaseSync(args[0]);
@@ -55,8 +56,11 @@ export class SqliteProject {
     await mkdir(join(dir, 'migrations'));
     const path = process.env['PATH'];
     await mkdir(join(dir, 'bin'));
-    await writeFile(join(dir, 'bin', 'sqlite3'), SQLITE3_CLI);
-    await chmod(join(dir, 'bin', 'sqlite3'), 0o755);
+    if (spawnSync('sqlite3', ['--version']).status !== 0) {
+      await writeFile(join(dir, 'bin', 'sqlite3.cjs'), SQLITE3_CLI);
+      await writeFile(join(dir, 'bin', 'sqlite3'), '#!/bin/sh\nexec node --no-warnings "$0.cjs" "$@"\n');
+      await chmod(join(dir, 'bin', 'sqlite3'), 0o755);
+    }
     process.env['PATH'] = `${join(dir, 'bin')}:${path}`;
     const project = new SqliteProject(dir, config, path);
     const capture = (...args: unknown[]): void => { project.logged.push(args.join(' ')); };

@@ -34,7 +34,8 @@
 - PostgreSQL で、関数の本体に `SET `・`--` で始まる行がある場合も、同じく `migraguard dump` で作り直してください。
 - 0.16.31 以前の `baseline` の後に `dump` をしていない `schema.sql` は、履歴のコメントのため `diff` が差を報告します（従来と同じ）。`migraguard dump` で直ります。履歴は `metadata.json` にあります。
 - DAG で、同じ view・関数を複数のファイルが作成する場合、参照するファイルは、それより前の最も近い作成者に依存します。後の `CREATE OR REPLACE` だけが作成者の場合は、依存を `depends-on` で指定してください。変更できるファイルの判定（末端のファイル）が変わる場合があります。
-- `naming.pattern` で `{description}` を `{timestamp}` より前に置いている場合、適用の順が日時の順になります（従来は説明の文字順でした）。
+- `naming.pattern` で `{description}` を `{timestamp}` より前に置いている場合、適用の順が日時の順になります（従来は説明の文字順でした）。適用済みの DB と記録済みの `metadata.json` は、そのまま使えます。従来の順で最後だったファイルを、記録した後に修正していた場合だけ、`check` が不一致で失敗します。`metadata.json` の `migrations` からそのファイルの項目を除き、`migraguard squash --record-only` で今の内容を記録してください。
+- 0.16.31 以前に、記録済みの最新のファイルを修正してから次のファイルを記録し、`check` が不一致で失敗している場合も、同じ手順（項目を除いて `squash --record-only`）で直ります。
 - `baseline --keep-since` は、指定したファイル・グループより後の日時のファイルを全て残します。引数なしの場合も、Migration Group の一部の phase だけを削除しません。
 
 ### 修正
