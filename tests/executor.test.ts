@@ -3,7 +3,10 @@ import { buildConfig } from '../src/config.js';
 import { executeSqlFile } from '../src/executor.js';
 import { writeFile, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
+
+const hasSqlite3 = spawnSync('sqlite3', ['--version']).status === 0;
 
 describe('executeSqlFile', () => {
   it('dispatches to sqlite3 CLI for sqlite dialect', async () => {
@@ -48,13 +51,42 @@ describe('executeSqlFile', () => {
     await rm(tmpDir, { recursive: true, force: true });
   });
 
+  it('gives mysql the options that its option files must not change', async () => {
+    const bin = await mkdtemp(join(tmpdir(), 'mg-exec-'));
+    await writeFile(join(bin, 'mysql'), '#!/bin/sh\nfor a in "$@"; do echo "$a"; done\n', { mode: 0o755 });
+    await writeFile(join(bin, 'file.sql'), 'SELECT 1;');
+    vi.stubEnv('PATH', `${bin}:${process.env['PATH']}`);
+    const result = await executeSqlFile(buildConfig({ dialect: 'mysql', connection: { database: 'app' } }, bin), join(bin, 'file.sql'));
+    vi.unstubAllEnvs();
+    expect(result.stdout.split('\n')).toEqual(expect.arrayContaining(['--database=app', '--init-command=SET autocommit=1', '--skip-force']));
+    await rm(bin, { recursive: true, force: true });
+  });
+
+  it.skipIf(!hasSqlite3)('keeps the sqliterc of the user out of sqlite3', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mg-exec-'));
+    await writeFile(join(dir, '.sqliterc'), 'BEGIN;\n');
+    await writeFile(join(dir, 'a.sql'), 'CREATE TABLE a (id INTEGER);');
+    vi.stubEnv('HOME', dir);
+    const tables = (db: string) => spawnSync('sqlite3', ['-init', '/dev/null', join(dir, db), '.tables'], { encoding: 'utf-8' }).stdout.trim();
+
+    // Without the option, the file leaves a transaction open and the table is rolled back.
+    expect(spawnSync('sqlite3', ['-bail', join(dir, 'plain.db')], { input: 'CREATE TABLE a (id INTEGER);' }).status).toBe(0);
+    expect(tables('plain.db')).toBe('');
+
+    const config = buildConfig({ dialect: 'sqlite', connection: { database: 'app.db' } }, dir);
+    expect((await executeSqlFile(config, join(dir, 'a.sql'))).success).toBe(true);
+    vi.unstubAllEnvs();
+    expect(tables('app.db')).toBe('a');
+    await rm(dir, { recursive: true, force: true });
+  });
+
   it('executeSqlFile returns psql dispatch for postgresql', async () => {
     const bin = await mkdtemp(join(tmpdir(), 'mg-exec-'));
     await writeFile(join(bin, 'psql'), '#!/bin/sh\necho "psql $*" >&2\nexit 3\n', { mode: 0o755 });
     vi.stubEnv('PATH', `${bin}:${process.env['PATH']}`);
     const result = await executeSqlFile(buildConfig({ dialect: 'postgresql' }, '/tmp'), 'file.sql');
     vi.unstubAllEnvs();
-    expect(result).toMatchObject({ success: false, stderr: 'psql -v ON_ERROR_STOP=1 -f file.sql\n' });
+    expect(result).toMatchObject({ success: false, stderr: 'psql -X -v ON_ERROR_STOP=1 -f file.sql\n' });
     await rm(bin, { recursive: true, force: true });
   });
 });

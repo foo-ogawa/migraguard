@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { devNull } from 'node:os';
 import type { MigraguardConfig } from './config.js';
 import { isStartFailure, runWithStdin } from './exec.js';
 import type { CommandResult } from './exec.js';
@@ -24,7 +25,7 @@ export async function executeSqlFile(
   return guarded(filePath, options, async (interrupt) => {
     switch (config.dialect) {
       case 'mysql':
-        return runMysql(config, await readFile(filePath, 'utf-8'), interrupt);
+        return runMysql(config, await readFile(filePath, 'utf-8'), { database: config.connection.database, interrupt });
       case 'sqlite':
         return runSqlite(config, await readFile(filePath, 'utf-8'), interrupt);
       default:
@@ -48,7 +49,9 @@ export async function restoreSchemaFile(
     switch (config.dialect) {
       case 'mysql': {
         const schema = withoutInitialDrops(await readFile(filePath, 'utf-8'));
-        return runMysql(config, `SET FOREIGN_KEY_CHECKS=0;\n${schema}`, interrupt);
+        return runMysql(
+          config, `SET FOREIGN_KEY_CHECKS=0;\n${schema}`, { database: config.connection.database, interrupt },
+        );
       }
       case 'sqlite': {
         // sqlite_sequence, sqlite_stat1 and the like: SQLite creates them itself and rejects this statement.
@@ -131,11 +134,26 @@ export function mysqlEnv(config: MigraguardConfig): Record<string, string> {
   return env;
 }
 
-function runMysql(config: MigraguardConfig, sql: string, interrupt?: AbortSignal): Promise<SqlExecResult> {
-  const args = [...mysqlArgs(config), `--database=${config.connection.database}`, '--batch'];
-  return runWithStdin('mysql', args, sql, mysqlEnv(config), interrupt);
+/**
+ * Runs SQL with the mysql client. Its option files may hold what the connection needs, such as
+ * TLS settings, so they are read; the options in them that change what becomes of the SQL are
+ * overridden: `init-command` can turn autocommit off, and `force` hides failures.
+ */
+export function runMysql(
+  config: MigraguardConfig,
+  sql: string,
+  options?: { database?: string; interrupt?: AbortSignal },
+): Promise<SqlExecResult> {
+  const args = [
+    ...mysqlArgs(config),
+    ...(options?.database ? [`--database=${options.database}`] : []),
+    '--batch', '--init-command=SET autocommit=1', '--skip-force',
+  ];
+  return runWithStdin('mysql', args, sql, mysqlEnv(config), options?.interrupt);
 }
 
+/** Runs SQL with the sqlite3 command; `-init` keeps the commands of the user's sqliterc out of it. */
 function runSqlite(config: MigraguardConfig, sql: string, interrupt?: AbortSignal): Promise<SqlExecResult> {
-  return runWithStdin('sqlite3', ['-bail', config.connection.database], sql, undefined, interrupt);
+  const args = ['-init', devNull, '-bail', config.connection.database];
+  return runWithStdin('sqlite3', args, sql, undefined, interrupt);
 }

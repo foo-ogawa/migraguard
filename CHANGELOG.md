@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.16.33
+
+### 修正
+
+- `apply` を実行する利用者の、データベースの CLI の設定ファイルにより、適用されていない migration を applied と記録する不具合を修正しました（#141）。**影響する版: 0.1.1 〜 0.16.32（MySQL・SQLite は 0.8.0 から）**。該当するのは次の設定です。`verify` の結果も影響を受けていました。
+  - PostgreSQL: `.psqlrc`・全体の `psqlrc` の `\set AUTOCOMMIT off`。`COMMIT` の無い migration の変更が残りません
+  - MySQL: `.my.cnf`・`/etc/my.cnf` などの `[client]`・`[mysql]` の `init-command` で自動コミットを切る設定（`COMMIT` の無い行の変更が残りません）と、`force`（失敗した SQL があっても成功とします）
+  - SQLite: `.sqliterc` のトランザクションを開始する記述
+
+### 確認が必要な利用者
+
+- **影響を受けていたかの確かめ方**: `apply` を実行する環境で確認してください。該当する場合は、applied の記録と DB の内容を照合してください。
+  - PostgreSQL: `psql -At -c '\echo :AUTOCOMMIT'` が `on` なら影響はありません（`.psqlrc` が無ければ `on` です）
+  - MySQL: `mysql --print-defaults` の出力に `--init-command`・`--force` が無ければ影響はありません
+  - SQLite: `~/.sqliterc` が無ければ影響はありません
+- **設定ファイルの内容を migration で使っている場合**: 次の設定は、migration の実行に使われなくなります。必要な設定は、migration のファイルか、データベースの側（PostgreSQL の `ALTER ROLE ... SET` など）に書いてください。
+  - PostgreSQL の `psqlrc` の全て（`search_path` など）
+  - MySQL の `init-command` と `force`。TLS など、接続の設定は従来どおり使います
+  - SQLite の `.sqliterc` の全て
+
 ## 0.16.32
 
 ### 先に確認が必要な利用者

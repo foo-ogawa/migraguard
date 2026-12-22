@@ -47,7 +47,7 @@ Example:
 1. Fetch all records from the DB's `schema_migrations` table
 2. Sort files in `migrationsDir` by timestamp
 3. For each file, reference **the latest record for that filename** (maximum `applied_at`):
-   - No record → new file → execute via the native CLI (e.g. `psql -v ON_ERROR_STOP=1 -f <file>`)
+   - No record → new file → execute via the native CLI (e.g. `psql -X -v ON_ERROR_STOP=1 -f <file>`)
    - Latest record status=`applied` + checksum match → skip
    - Latest record status=`applied` + checksum mismatch:
      - Matches a past record's checksum → immediate error (regression detection)

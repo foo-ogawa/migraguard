@@ -23,6 +23,7 @@ export function pgEnv(connection: ConnectionConfig, database = connection.databa
   return env;
 }
 
+/** Runs a file as it stands: `-X` keeps the settings of the user's psqlrc, such as AUTOCOMMIT, out of it. */
 export async function executePsqlFile(
   config: MigraguardConfig,
   filePath: string,
@@ -31,7 +32,7 @@ export async function executePsqlFile(
   try {
     const { stdout, stderr } = await runCapturing(
       'psql',
-      ['-v', 'ON_ERROR_STOP=1', '-f', filePath],
+      ['-X', '-v', 'ON_ERROR_STOP=1', '-f', filePath],
       { ...pgEnv(config.connection), ...options?.env },
       options?.interrupt,
     );
