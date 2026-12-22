@@ -48,7 +48,7 @@ db/migrations/
 
 - `1_expand.sql` is **required**. All other phases are optional.
 - Each phase file must be **idempotent** — safe to re-execute after partial failure.
-- `migraguard apply` automatically applies `expand`, skips `backfill` (executor responsibility), and applies `switch`/`contract` only when prerequisites are met.
+- `migraguard apply` automatically applies `expand`, skips `backfill` (executor responsibility), and applies `switch`/`contract` only when prerequisites are met. See [How apply advances a group](#how-apply-advances-a-group).
 
 ### Creating a Migration Group
 
@@ -91,6 +91,40 @@ contract_completed (terminal)
 ```
 
 A group is **open** (non-terminal) from `expand_applied` through `contract_ready`. Open groups can block dependent migrations and deployments.
+
+### How apply advances a group
+
+A phase may start when every earlier phase of its group is completed. An earlier phase counts when the group has a file or a record for it; `expand` always counts. `apply`, `apply-phase` and `advance` use this same rule, so a `2_backfill.sql` holds back `switch` and `contract` until `advance <group> backfill completed` is recorded.
+
+`apply` also never applies `contract` in a run that applied an earlier phase of the same group: the application needs a deployment in between. The next run applies it. `apply-phase` runs the phase it is given, as soon as the prerequisites are completed.
+
+| Files in the group | 1st `apply` | After the backfill is recorded | Next `apply` |
+|---|---|---|---|
+| expand, backfill, switch, contract | expand | switch | contract |
+| expand, backfill, contract | expand | contract | — |
+| expand, switch, contract | expand, switch | — | contract |
+| expand, contract | expand | — | contract |
+
+A phase that is held back is listed with the reason, and the exit code stays 0:
+
+```
+  − skipped: 20260315_100000__rename_username_to_handle/3_switch.sql — backfill is not completed
+    Run the backfill, then record it: migraguard advance 20260315_100000__rename_username_to_handle backfill completed
+```
+
+### Building a new database
+
+A new, empty database goes through the same steps. A group with a backfill stops after `expand`; there are no rows to migrate, so record the backfill and run `apply` again:
+
+```bash
+migraguard apply                              # everything up to and including expand
+migraguard advance <group> backfill running
+migraguard advance <group> backfill completed
+migraguard apply                              # switch
+migraguard apply                              # contract
+```
+
+In the DAG model, files that depend on the group are blocked until it is completed and are applied by the last run. A group without `4_contract.sql` never completes, so those files stay blocked; if you will not add a contract, record `migraguard advance <group> contract completed`. In the linear model, the first run also applies the files after the group. If one of them relies on the result of `contract`, it fails there, and it stays failed when more files follow it. In that case, run the steps above from the commit that added the group, then run `apply` from the latest commit.
 
 ### Extended schema_migrations Columns
 
@@ -209,7 +243,9 @@ These rules do not apply to Class A migrations or to phases other than their tar
 
 ## Open Group Blocking
 
-When `migraguard apply` runs, it checks for open Migration Groups. Files that depend (via DAG edges) on an open group are **blocked** from being applied until the group reaches terminal state (`contract_completed`).
+When `migraguard apply` runs in the DAG model, files that depend (via DAG edges) on a Migration Group — including the phases of another group — are **blocked** from being applied until the group reaches terminal state (`contract_completed`). This includes the run that applies the group's `expand`, and a run in which `expand` could not be applied. Files that depend on a blocked file are blocked with it, unless the blocked file is already applied.
+
+A phase of a group must therefore not depend on a file that itself depends on the group: each would wait for the other.
 
 ```
 Example:
@@ -507,6 +543,8 @@ Day 7: Deploy v1.3 (app no longer uses username)
   migraguard apply → contract completed
   App v1.3: reads handle only, username dropped
 ```
+
+The run after the one that applied `switch` applies `contract`, even when it was started for another migration. To keep the old structure for a set period, leave `4_contract.sql` out of the first PR and add it in a later PR, once no running application reads the old structure. In the linear model, add it before a file with a later timestamp is recorded in `metadata.json`; `check` rejects it as a mid-sequence insertion otherwise.
 
 ## Idempotency Patterns
 

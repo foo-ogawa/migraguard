@@ -4,7 +4,7 @@ import {
   deriveAllGroupStates,
   isGroupOpen,
   isPhaseComplete,
-  canAdvanceToPhase,
+  findIncompletePrerequisite,
 } from '../src/group-state.js';
 import type { MigrationRecord } from '../src/db.js';
 
@@ -209,45 +209,40 @@ describe('group-state', () => {
     });
   });
 
-  describe('canAdvanceToPhase', () => {
-    it('can always advance to expand', () => {
-      const state = deriveGroupState([], GROUP);
-      expect(canAdvanceToPhase(state, 'expand')).toBe(true);
+  describe('findIncompletePrerequisite', () => {
+    const phases = (...names: Phase[]) => new Set(names);
+    const recorded = (...entries: Array<[Phase, MigrationRecord['status']]>) =>
+      deriveGroupState(
+        entries.map(([phase, status]) => makeRecord({ fileName: `${GROUP}/${phase}.sql`, phase, groupName: GROUP, status })),
+        GROUP,
+      );
+    const all = phases('expand', 'backfill', 'switch', 'contract');
+
+    it('requires expand for every later phase, with or without a record', () => {
+      expect(findIncompletePrerequisite(recorded(), 'expand', all)).toBeUndefined();
+      expect(findIncompletePrerequisite(recorded(), 'backfill', all)).toBe('expand');
+      expect(findIncompletePrerequisite(recorded(), 'contract', phases('contract'))).toBe('expand');
+      expect(findIncompletePrerequisite(recorded(['expand', 'failed']), 'switch', all)).toBe('expand');
+      expect(findIncompletePrerequisite(recorded(['expand', 'applied']), 'backfill', all)).toBeUndefined();
     });
 
-    it('requires expand applied for backfill', () => {
-      const state = deriveGroupState([], GROUP);
-      expect(canAdvanceToPhase(state, 'backfill')).toBe(false);
-
-      const records = [
-        makeRecord({ fileName: `${GROUP}/1_expand.sql`, phase: 'expand', groupName: GROUP }),
-      ];
-      expect(canAdvanceToPhase(deriveGroupState(records, GROUP), 'backfill')).toBe(true);
+    it('requires a phase that has a file but no record', () => {
+      const expanded = recorded(['expand', 'applied']);
+      expect(findIncompletePrerequisite(expanded, 'switch', all)).toBe('backfill');
+      expect(findIncompletePrerequisite(expanded, 'contract', all)).toBe('backfill');
+      expect(findIncompletePrerequisite(expanded, 'contract', phases('expand', 'switch', 'contract'))).toBe('switch');
     });
 
-    it('requires expand and backfill for switch', () => {
-      const records = [
-        makeRecord({ fileName: `${GROUP}/1_expand.sql`, phase: 'expand', groupName: GROUP }),
-        makeRecord({
-          fileName: `${GROUP}/2_backfill.sql`,
-          phase: 'backfill',
-          groupName: GROUP,
-          status: 'running',
-          appliedAt: new Date('2026-03-16T08:00:00Z'),
-        }),
-      ];
-      expect(canAdvanceToPhase(deriveGroupState(records, GROUP), 'switch')).toBe(false);
+    it('passes over a phase that has neither a file nor a record', () => {
+      const expanded = recorded(['expand', 'applied']);
+      expect(findIncompletePrerequisite(expanded, 'switch', phases('expand', 'switch'))).toBeUndefined();
+      expect(findIncompletePrerequisite(expanded, 'contract', phases('expand', 'contract'))).toBeUndefined();
+    });
 
-      const records2 = [
-        ...records,
-        makeRecord({
-          fileName: `${GROUP}/2_backfill.sql`,
-          phase: 'backfill',
-          groupName: GROUP,
-          appliedAt: new Date('2026-03-16T12:00:00Z'),
-        }),
-      ];
-      expect(canAdvanceToPhase(deriveGroupState(records2, GROUP), 'switch')).toBe(true);
+    it('requires a recorded phase to be applied even when its file is absent', () => {
+      const running = recorded(['expand', 'applied'], ['backfill', 'running']);
+      expect(findIncompletePrerequisite(running, 'switch', phases('expand', 'switch'))).toBe('backfill');
+      expect(findIncompletePrerequisite(recorded(['expand', 'applied'], ['backfill', 'applied']), 'switch', all)).toBeUndefined();
     });
   });
 });

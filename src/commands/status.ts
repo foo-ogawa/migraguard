@@ -1,7 +1,7 @@
 import type { MigraguardConfig } from '../config.js';
 import { scanMigrations } from '../scanner.js';
 import { checksumFile } from '../checksum.js';
-import { createDb, safeGetAllRecords } from '../db.js';
+import { createDb, latestRecordOf, safeGetAllRecords } from '../db.js';
 import type { MigrationRecord } from '../db.js';
 import { loadMetadata } from '../metadata.js';
 import { deriveAllGroupStates } from '../group-state.js';
@@ -29,13 +29,6 @@ export interface StatusOptions {
   format?: OutputFormat;
 }
 
-function getLatestRecord(records: MigrationRecord[]): MigrationRecord | undefined {
-  if (records.length === 0) return undefined;
-  return records.reduce((latest, r) =>
-    r.appliedAt > latest.appliedAt ? r : latest,
-  );
-}
-
 export async function commandStatus(config: MigraguardConfig, options?: StatusOptions): Promise<StatusResult> {
   const db = createDb(config);
   const entries: StatusEntry[] = [];
@@ -56,7 +49,7 @@ export async function commandStatus(config: MigraguardConfig, options?: StatusOp
 
     for (const file of files) {
       const fileRecords = recordsByFile.get(file.fileName) ?? [];
-      const latestRecord = getLatestRecord(fileRecords);
+      const latestRecord = latestRecordOf(fileRecords);
       const currentChecksum = await checksumFile(file.filePath, config.dialect);
 
       if (!latestRecord) {

@@ -15,12 +15,14 @@ import {
   deriveGroupState,
   deriveAllGroupStates,
   isGroupOpen,
-  canAdvanceToPhase,
+  findIncompletePrerequisite,
 } from '../src/group-state.js';
 import type { MigrationRecord } from '../src/db.js';
+import { ALL_PHASES } from '../src/naming.js';
 
 const EXAMPLES_DIR = join(__dirname, '..', 'examples', 'social-app');
 const GROUP_NAME = '20260401_100000__rename_username_to_handle';
+const DEFINED_PHASES = new Set(ALL_PHASES);
 
 describe('Expand/Contract example — social-app', () => {
   let tempDir: string;
@@ -336,8 +338,9 @@ RESET statement_timeout;
       const state = deriveGroupState(records, GROUP_NAME);
       expect(state.state).toBe('expand_applied');
       expect(isGroupOpen(state)).toBe(true);
-      expect(canAdvanceToPhase(state, 'backfill')).toBe(true);
-      expect(canAdvanceToPhase(state, 'contract')).toBe(true);
+      expect(findIncompletePrerequisite(state, 'backfill', DEFINED_PHASES)).toBeUndefined();
+      expect(findIncompletePrerequisite(state, 'switch', DEFINED_PHASES)).toBe('backfill');
+      expect(findIncompletePrerequisite(state, 'contract', DEFINED_PHASES)).toBe('backfill');
     });
 
     it('derives backfill_running during backfill', () => {
@@ -358,7 +361,7 @@ RESET statement_timeout;
       const state = deriveGroupState(records, GROUP_NAME);
       expect(state.state).toBe('backfill_running');
       expect(isGroupOpen(state)).toBe(true);
-      expect(canAdvanceToPhase(state, 'switch')).toBe(false);
+      expect(findIncompletePrerequisite(state, 'switch', DEFINED_PHASES)).toBe('backfill');
     });
 
     it('derives contract_completed at terminal state', () => {

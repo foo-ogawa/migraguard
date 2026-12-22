@@ -7,7 +7,8 @@ import type { MigrationRecord } from '../../src/db.js';
 
 const records: MigrationRecord[] = [];
 
-vi.mock('../../src/db.js', () => ({
+vi.mock('../../src/db.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/db.js')>(),
   createDb: () => ({
     connect: async () => {},
     ensureTable: async () => {},

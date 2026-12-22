@@ -3,9 +3,9 @@ import { existsSync } from 'node:fs';
 import { style } from '../output.js';
 import type { MigraguardConfig } from '../config.js';
 import { resolveFromConfig } from '../config.js';
-import { scanMigrations } from '../scanner.js';
+import { definedPhasesOf, scanMigrations } from '../scanner.js';
 import { checksumFile } from '../checksum.js';
-import { createDb } from '../db.js';
+import { createDb, latestRecordOf } from '../db.js';
 import type { MigraguardDbAdapter, MigrationRecord, InsertRecordOptions } from '../db.js';
 import { executeSqlFile } from '../executor.js';
 import { dumpSchema } from '../dumper.js';
@@ -17,7 +17,11 @@ import {
   findTransitiveDependents,
 } from '../deps.js';
 import type { DependencyGraph } from '../deps.js';
-import { deriveAllGroupStates, isGroupOpen, canAdvanceToPhase } from '../group-state.js';
+import {
+  deriveGroupState,
+  findIncompletePrerequisite,
+  isPhaseComplete,
+} from '../group-state.js';
 
 export interface ApplyResult {
   applied: string[];
@@ -25,13 +29,6 @@ export interface ApplyResult {
   failed: string | null;
   blocked: string[];
   errors: string[];
-}
-
-function getLatestRecord(records: MigrationRecord[]): MigrationRecord | undefined {
-  if (records.length === 0) return undefined;
-  return records.reduce((latest, r) =>
-    r.appliedAt > latest.appliedAt ? r : latest,
-  );
 }
 
 function getPastChecksums(records: MigrationRecord[], latestRecord: MigrationRecord): Set<string> {
@@ -54,6 +51,7 @@ export interface ApplyOptions {
 export async function commandApply(config: MigraguardConfig, options?: ApplyOptions): Promise<ApplyResult> {
   const result: ApplyResult = { applied: [], skipped: [], failed: null, blocked: [], errors: [] };
   const driftCheck = options?.withDriftCheck ?? false;
+  let held = false;
 
   if (driftCheck) {
     const schemaPath = resolveFromConfig(config, config.schemaFile);
@@ -119,7 +117,7 @@ export async function commandApply(config: MigraguardConfig, options?: ApplyOpti
       const pending: string[] = [];
       for (const fileName of orderedFileNames) {
         const fileRecords = recordsByFile.get(fileName) ?? [];
-        const latestRecord = getLatestRecord(fileRecords);
+        const latestRecord = latestRecordOf(fileRecords);
         if (!latestRecord || latestRecord.status === 'failed') {
           pending.push(fileName);
         }
@@ -138,11 +136,6 @@ export async function commandApply(config: MigraguardConfig, options?: ApplyOpti
     const { editable } = classifyEditability(files, metadata, graph);
     const blockedSet = new Set<string>();
 
-    const groupStates = deriveAllGroupStates(allRecords);
-    const openGroups = new Set(
-      groupStates.filter(isGroupOpen).map((gs) => gs.groupName),
-    );
-
     for (const fileName of orderedFileNames) {
       const file = fileMap.get(fileName);
       if (!file) continue;
@@ -160,33 +153,56 @@ export async function commandApply(config: MigraguardConfig, options?: ApplyOpti
 
       if (file.migrationClass === 'expand_contract' && file.groupName && file.phase) {
         if (file.phase !== 'expand') {
-          const refreshedRecords = await db.getAllRecords();
-          const refreshedStates = deriveAllGroupStates(refreshedRecords);
-          const gs = refreshedStates.find((s) => s.groupName === file.groupName);
-          if (gs && !canAdvanceToPhase(gs, file.phase)) {
-            result.skipped.push(fileName);
-            continue;
-          }
-        }
-      }
-
-      if (file.migrationClass === 'safe' && file.groupName === undefined) {
-        if (dag && graph) {
-          const deps = graph.edges.filter((e) => e.from === fileName);
-          const blockedByOpen = deps.some((e) => {
-            const depFile = fileMap.get(e.to);
-            return depFile?.groupName && openGroups.has(depFile.groupName);
-          });
-          if (blockedByOpen) {
-            result.blocked.push(fileName);
-            console.log(style.yellow(`  ⊘ blocked (open group): ${fileName}`));
-            continue;
+          const state = deriveGroupState(await db.getAllRecords(), file.groupName);
+          if (!isPhaseComplete(state, file.phase)) {
+            const incomplete = findIncompletePrerequisite(
+              state, file.phase, definedPhasesOf(files, file.groupName),
+            );
+            // The contract removes what the running application may still read, so it waits
+            // for a later run than the phases before it.
+            const advancedInThisRun = file.phase === 'contract' &&
+              result.applied.some((f) => fileMap.get(f)?.groupName === file.groupName);
+            if (incomplete || advancedInThisRun) {
+              result.skipped.push(fileName);
+              held = true;
+              console.log(style.yellow(`  − skipped: ${fileName} — ${
+                incomplete ? `${incomplete} is not completed` : 'an earlier phase was applied in this run'
+              }`));
+              if (incomplete === 'backfill') {
+                console.log(style.yellow(
+                  `    Run the backfill, then record it: migraguard advance ${file.groupName} backfill completed`,
+                ));
+              }
+              continue;
+            }
           }
         }
       }
 
       const fileRecords = recordsByFile.get(file.fileName) ?? [];
-      const latestRecord = getLatestRecord(fileRecords);
+      const latestRecord = latestRecordOf(fileRecords);
+      const unapplied = latestRecord?.status !== 'applied';
+
+      if (graph && (file.migrationClass === 'safe' || unapplied)) {
+        const groups = new Set(
+          graph.edges
+            .filter((e) => e.from === fileName)
+            .flatMap((e) => fileMap.get(e.to)?.groupName ?? [])
+            .filter((name) => name !== file.groupName),
+        );
+        if (groups.size > 0) {
+          const records = await db.getAllRecords();
+          if ([...groups].some((name) => deriveGroupState(records, name).state !== 'contract_completed')) {
+            result.blocked.push(fileName);
+            console.log(style.yellow(`  ⊘ blocked (group not completed): ${fileName}`));
+            if (unapplied) {
+              for (const dep of findTransitiveDependents(graph, fileName)) blockedSet.add(dep);
+            }
+            continue;
+          }
+        }
+      }
+
       const currentChecksum = await checksumFile(file.filePath, config.dialect);
       const isEditable = editable.has(file.fileName);
 
@@ -217,6 +233,8 @@ export async function commandApply(config: MigraguardConfig, options?: ApplyOpti
   if (result.errors.length === 0) {
     if (result.applied.length > 0) {
       console.log(style.green(`\n✓ Applied ${result.applied.length} migration(s).`));
+    } else if (held) {
+      console.log(style.green('\n✓ No migrations to apply until the phases above can proceed.'));
     } else {
       console.log(style.green('\n✓ All migrations are up to date.'));
     }

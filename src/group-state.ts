@@ -1,4 +1,6 @@
+import { latestRecordOf } from './db.js';
 import type { MigrationRecord } from './db.js';
+import { ALL_PHASES } from './naming.js';
 import type { Phase } from './naming.js';
 
 export const GROUP_STATE_NAMES = [
@@ -35,11 +37,7 @@ function latestRecordForPhase(
   records: MigrationRecord[],
   phase: Phase,
 ): MigrationRecord | undefined {
-  const phaseRecords = records.filter((r) => r.phase === phase);
-  if (phaseRecords.length === 0) return undefined;
-  return phaseRecords.reduce((latest, r) =>
-    r.appliedAt > latest.appliedAt ? r : latest,
-  );
+  return latestRecordOf(records.filter((r) => r.phase === phase));
 }
 
 function toPhaseRecord(record: MigrationRecord): PhaseRecord {
@@ -132,22 +130,18 @@ export function isPhaseComplete(state: GroupState, phase: Phase): boolean {
   }
 }
 
-export function canAdvanceToPhase(state: GroupState, phase: Phase): boolean {
-  switch (phase) {
-    case 'expand':
-      return true;
-    case 'backfill':
-      return state.phases.expand?.status === 'applied';
-    case 'switch': {
-      if (!state.phases.expand || state.phases.expand.status !== 'applied') return false;
-      if (state.phases.backfill && state.phases.backfill.status !== 'applied') return false;
-      return true;
-    }
-    case 'contract': {
-      if (!state.phases.expand || state.phases.expand.status !== 'applied') return false;
-      if (state.phases.backfill && state.phases.backfill.status !== 'applied') return false;
-      if (state.phases.switch && state.phases.switch.status !== 'applied') return false;
-      return true;
-    }
-  }
+/**
+ * Returns the first phase that has to be completed before `phase` may start, or
+ * `undefined` when nothing holds it back. `expand` is always required; any other
+ * earlier phase is required when the group has a file or a record for it.
+ */
+export function findIncompletePrerequisite(
+  state: GroupState,
+  phase: Phase,
+  definedPhases: ReadonlySet<Phase>,
+): Phase | undefined {
+  return ALL_PHASES.slice(0, ALL_PHASES.indexOf(phase)).find((earlier) => {
+    const required = earlier === 'expand' || definedPhases.has(earlier) || state.phases[earlier] !== null;
+    return required && !isPhaseComplete(state, earlier);
+  });
 }
