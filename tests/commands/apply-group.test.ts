@@ -243,6 +243,20 @@ describe.each(['linear', 'dag'] as const)('apply with a migration group (%s mode
     expect(query('SELECT username FROM users')).toEqual([{ username: 'alice' }, { username: 'bob' }]);
   });
 
+  it('builds a new database by completing the group before the files that rely on its contract', async () => {
+    const reuse = '20260316_090000__reuse_username.sql';
+    await writePhases('expand', 'backfill', 'switch', 'contract');
+    await commandApply(config);
+    await advance('backfill', 'running');
+    await advance('backfill', 'completed');
+    expect(await commandApply(config)).toMatchObject({ applied: [SWITCH], errors: [] });
+    expect(await commandApply(config)).toMatchObject({ applied: [CONTRACT], errors: [] });
+
+    await write(reuse, 'ALTER TABLE users ADD COLUMN username INTEGER;');
+    await write(LATER, 'CREATE TABLE orders (id INTEGER PRIMARY KEY);');
+    expect(await commandApply(config)).toMatchObject({ applied: [reuse, LATER], errors: [] });
+  });
+
   it('takes the later record when a failure and its resolution share a timestamp', async () => {
     await write(LATER, 'CREATE TABLE;');
     expect((await commandApply(config)).failed).toBe(LATER);

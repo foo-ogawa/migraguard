@@ -112,7 +112,19 @@ A phase that is held back is listed with the reason, and the exit code stays 0:
     Run the backfill, then record it: migraguard advance 20260315_100000__rename_username_to_handle backfill completed
 ```
 
-The same applies to a new, empty database: a group with a backfill stops after `expand` until the backfill is recorded. In the linear model the migrations after the group are still applied in that run, so one that relies on the result of `contract` fails there.
+### Building a new database
+
+A new, empty database goes through the same steps. A group with a backfill stops after `expand`; there are no rows to migrate, so record the backfill and run `apply` again:
+
+```bash
+migraguard apply                              # everything up to and including expand
+migraguard advance <group> backfill running
+migraguard advance <group> backfill completed
+migraguard apply                              # switch
+migraguard apply                              # contract
+```
+
+In the DAG model, files that depend on the group are blocked until it is completed and are applied by the last run. In the linear model, the first run also applies the files after the group. If one of them relies on the result of `contract`, it fails there, and it stays failed when more files follow it. In that case, run the steps above from the commit that added the group, then run `apply` from the latest commit.
 
 ### Extended schema_migrations Columns
 
