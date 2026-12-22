@@ -7,11 +7,11 @@ import type { MigraguardConfig, ConnectionConfig } from '../config.js';
 import { scanMigrations } from '../scanner.js';
 import type { MigrationFile } from '../scanner.js';
 import { checksumFile } from '../checksum.js';
-import { executeSqlFile, mysqlArgs, mysqlEnv } from '../executor.js';
-import { runCapturing, runWithStdin } from '../exec.js';
+import { executeSqlFile, mysqlArgs, mysqlEnv, runMysql } from '../executor.js';
+import { runCapturing } from '../exec.js';
 import { decideFileAction } from '../file-action.js';
 import { loadMetadata, resolveEditability } from '../metadata.js';
-import { pgEnv } from '../psql.js';
+import { executePsqlFile, pgEnv } from '../psql.js';
 import { dumpSchema } from '../dumper.js';
 import { createDb, safeGetAllRecords } from '../db.js';
 import { writeJson, style } from '../output.js';
@@ -84,7 +84,8 @@ async function dumpPgSourceToShadow(config: MigraguardConfig, shadowName: string
   const tmpFile = join(tmpdir(), `migraguard-dump-${randomBytes(4).toString('hex')}.sql`);
   await writeFile(tmpFile, dumpOutput, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
   try {
-    await runCapturing('psql', ['-v', 'ON_ERROR_STOP=1', '-f', tmpFile], pgEnv(conn, shadowName));
+    const { success, stderr } = await executePsqlFile(buildShadowConfig(config, shadowName), tmpFile);
+    if (!success) throw new Error(`Could not restore the current DB to the shadow DB: ${stderr.trim()}`);
   } finally {
     await unlink(tmpFile).catch(() => {});
   }
@@ -92,9 +93,8 @@ async function dumpPgSourceToShadow(config: MigraguardConfig, shadowName: string
 
 /* ---------- MySQL shadow helpers ---------- */
 
-async function runMysql(config: MigraguardConfig, sql: string, purpose: string, database?: string): Promise<void> {
-  const args = [...mysqlArgs(config), ...(database ? [`--database=${database}`] : [])];
-  const { success, stderr } = await runWithStdin('mysql', args, sql, mysqlEnv(config));
+async function runOnShadow(config: MigraguardConfig, sql: string, purpose: string, database?: string): Promise<void> {
+  const { success, stderr } = await runMysql(config, sql, { database });
   if (!success) throw new Error(`Could not ${purpose}: ${stderr.trim()}`);
 }
 
@@ -103,18 +103,18 @@ function quoteMysqlName(name: string): string {
 }
 
 async function createMysqlShadow(config: MigraguardConfig, dbName: string): Promise<void> {
-  await runMysql(config, `CREATE DATABASE ${quoteMysqlName(dbName)};`, 'create the shadow DB');
+  await runOnShadow(config, `CREATE DATABASE ${quoteMysqlName(dbName)};`, 'create the shadow DB');
 }
 
 async function dropMysqlShadow(config: MigraguardConfig, dbName: string): Promise<void> {
-  await runMysql(config, `DROP DATABASE IF EXISTS ${quoteMysqlName(dbName)};`, 'drop the shadow DB');
+  await runOnShadow(config, `DROP DATABASE IF EXISTS ${quoteMysqlName(dbName)};`, 'drop the shadow DB');
 }
 
 async function dumpMysqlSourceToShadow(config: MigraguardConfig, shadowName: string): Promise<void> {
   const { stdout } = await runCapturing(
     'mysqldump', [...mysqlArgs(config), config.connection.database], mysqlEnv(config),
   );
-  await runMysql(config, stdout, 'restore the current DB to the shadow DB', shadowName);
+  await runOnShadow(config, stdout, 'restore the current DB to the shadow DB', shadowName);
 }
 
 /* ---------- SQLite shadow helpers ---------- */

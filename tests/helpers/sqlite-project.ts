@@ -26,7 +26,7 @@ export async function nodeSqliteDb(importOriginal: () => Promise<typeof Db>): Pr
 /** Stands in for the sqlite3 command where it is not installed: `-bail <db>` with SQL on stdin, and `<db> .schema`. */
 const SQLITE3_CLI = `
 const { DatabaseSync } = require('node:sqlite');
-const args = process.argv.slice(2).filter((a) => a !== '-bail');
+const args = process.argv.slice(2).filter((a, i, all) => a !== '-bail' && a !== '-init' && all[i - 1] !== '-init');
 const db = new DatabaseSync(args[0]);
 if (args[1] === '.schema') {
   for (const { sql } of db.prepare('SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid').all()) {

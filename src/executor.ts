@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { devNull } from 'node:os';
 import type { MigraguardConfig } from './config.js';
 import { isStartFailure, runWithStdin } from './exec.js';
 import type { CommandResult } from './exec.js';
@@ -24,7 +25,7 @@ export async function executeSqlFile(
   return guarded(filePath, options, async (interrupt) => {
     switch (config.dialect) {
       case 'mysql':
-        return runMysql(config, await readFile(filePath, 'utf-8'), interrupt);
+        return runMysql(config, await readFile(filePath, 'utf-8'), { database: config.connection.database, interrupt });
       case 'sqlite':
         return runSqlite(config, await readFile(filePath, 'utf-8'), interrupt);
       default:
@@ -48,7 +49,9 @@ export async function restoreSchemaFile(
     switch (config.dialect) {
       case 'mysql': {
         const schema = withoutInitialDrops(await readFile(filePath, 'utf-8'));
-        return runMysql(config, `SET FOREIGN_KEY_CHECKS=0;\n${schema}`, interrupt);
+        return runMysql(
+          config, schema, { database: config.connection.database, settings: 'FOREIGN_KEY_CHECKS=0', interrupt },
+        );
       }
       case 'sqlite': {
         // sqlite_sequence, sqlite_stat1 and the like: SQLite creates them itself and rejects this statement.
@@ -131,11 +134,40 @@ export function mysqlEnv(config: MigraguardConfig): Record<string, string> {
   return env;
 }
 
-function runMysql(config: MigraguardConfig, sql: string, interrupt?: AbortSignal): Promise<SqlExecResult> {
-  const args = [...mysqlArgs(config), `--database=${config.connection.database}`, '--batch'];
-  return runWithStdin('mysql', args, sql, mysqlEnv(config), interrupt);
+/**
+ * Runs SQL with the mysql client. Its option files are read, for they may hold what the
+ * connection needs, such as TLS settings or the character set. Only what decides whether the
+ * SQL takes effect is fixed: autocommit and an open transaction, which `init-command` can turn
+ * off or leave behind, and `force`, which hides failures.
+ */
+export async function runMysql(
+  config: MigraguardConfig,
+  sql: string,
+  options?: { database?: string; settings?: string; interrupt?: AbortSignal },
+): Promise<SqlExecResult> {
+  const args = [
+    ...mysqlArgs(config),
+    ...(options?.database ? [`--database=${options.database}`] : []),
+    '--batch', '--skip-force',
+  ];
+  // On a line of its own, since DELIMITER is only recognized at the start of a line. The client
+  // skips a byte order mark only there, too.
+  const settings = ['autocommit=1', ...(options?.settings ? [options.settings] : [])].join(', ');
+  const input = `COMMIT; SET ${settings};\n${sql.replace(/^\uFEFF/, '')}`;
+  const result = await runWithStdin('mysql', args, input, mysqlEnv(config), options?.interrupt);
+  return { ...result, stderr: withoutFirstLine(result.stderr) };
 }
 
+/**
+ * Gives the line numbers of mysql errors as they are in the file, without the line put before
+ * it. An error in a file read by `source` says `at line 2 in file: ...` and is right already.
+ */
+function withoutFirstLine(stderr: string): string {
+  return stderr.replace(/^(ERROR(?: \d+ \(\w+\))? at line )(\d+)(?=:)/gm, (_, prefix: string, line: string) => `${prefix}${Number(line) - 1}`);
+}
+
+/** Runs SQL with the sqlite3 command; `-init` keeps the commands of the user's sqliterc out of it. */
 function runSqlite(config: MigraguardConfig, sql: string, interrupt?: AbortSignal): Promise<SqlExecResult> {
-  return runWithStdin('sqlite3', ['-bail', config.connection.database], sql, undefined, interrupt);
+  const args = ['-init', devNull, '-bail', config.connection.database];
+  return runWithStdin('sqlite3', args, sql, undefined, interrupt);
 }
