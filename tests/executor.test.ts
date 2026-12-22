@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { buildConfig } from '../src/config.js';
 import { executeSqlFile } from '../src/executor.js';
-import { writeFile, mkdtemp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, writeFile, mkdtemp, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 
@@ -68,18 +68,24 @@ describe('executeSqlFile', () => {
 
   it.skipIf(!hasSqlite3)('keeps the sqliterc of the user out of sqlite3', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'mg-exec-'));
-    await writeFile(join(dir, '.sqliterc'), 'BEGIN;\n');
-    await writeFile(join(dir, 'a.sql'), 'CREATE TABLE a (id INTEGER);');
-    vi.stubEnv('HOME', dir);
+    const sql = 'CREATE TABLE a (id INTEGER);';
+    const rc = join(dir, '.config', 'sqlite3', 'sqliterc');
+    await mkdir(dirname(rc), { recursive: true });
+    await writeFile(rc, 'BEGIN;\n');
+    await writeFile(join(dir, 'a.sql'), sql);
     const tables = (db: string) => spawnSync('sqlite3', ['-init', '/dev/null', join(dir, db), '.tables'], { encoding: 'utf-8' }).stdout.trim();
 
-    // Without the option, the file leaves a transaction open and the table is rolled back.
-    expect(spawnSync('sqlite3', ['-bail', join(dir, 'plain.db')], { input: 'CREATE TABLE a (id INTEGER);' }).status).toBe(0);
+    // Such a file leaves a transaction open: sqlite3 succeeds, and the table is rolled back.
+    expect(spawnSync('sqlite3', ['-init', rc, '-bail', join(dir, 'plain.db')], { input: sql }).status).toBe(0);
     expect(tables('plain.db')).toBe('');
 
+    // sqlite3 looks for its file in these places first, where the version supports it.
+    vi.stubEnv('HOME', dir);
+    vi.stubEnv('XDG_CONFIG_HOME', join(dir, '.config'));
     const config = buildConfig({ dialect: 'sqlite', connection: { database: 'app.db' } }, dir);
-    expect((await executeSqlFile(config, join(dir, 'a.sql'))).success).toBe(true);
+    const result = await executeSqlFile(config, join(dir, 'a.sql'));
     vi.unstubAllEnvs();
+    expect(result).toMatchObject({ success: true, stderr: '' });
     expect(tables('app.db')).toBe('a');
     await rm(dir, { recursive: true, force: true });
   });
