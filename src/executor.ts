@@ -64,20 +64,26 @@ export async function restoreSchemaFile(
 }
 
 /**
+ * Either the block between two DELIMITER lines, which holds the body of a trigger, or a
+ * DROP TABLE or DROP VIEW that begins a line, however mysqldump or a person wrote it.
+ */
+const BODY_OR_DROP =
+  /^DELIMITER[ \t]+(?!;[ \t]*$)[\s\S]*?^DELIMITER[ \t]+;[ \t]*$|^[ \t]*(?:\/\*!\d+\s+)?DROP\s+(TABLE|VIEW)\s+(?:IF\s+EXISTS\s+)?([^;]*?)\s*(?:\*\/)?\s*;/gim;
+
+/**
  * mysqldump drops every object before creating it. A view is created twice — a
  * placeholder first, for the views that read it — so only its first drop goes.
  */
-function withoutInitialDrops(schema: string): string {
-  const seen = new Set<string>();
-  return schema.replace(
-    /^(?:\/\*!\d+ )?DROP (?:TABLE|VIEW) IF EXISTS (`(?:[^`]|``)+`)(?:\*\/)?;$/gm,
-    (statement: string, name: string) => {
-      const isView = statement.includes('DROP VIEW');
-      if (isView && seen.has(name)) return statement;
-      if (isView) seen.add(name);
-      return '';
-    },
-  );
+export function withoutInitialDrops(schema: string): string {
+  const seenViews = new Set<string>();
+  return schema.replace(BODY_OR_DROP, (text: string, kind: string | undefined, name: string) => {
+    if (!kind) return text;
+    if (kind.toUpperCase() === 'VIEW') {
+      if (seenViews.has(name)) return text;
+      seenViews.add(name);
+    }
+    return '';
+  });
 }
 
 async function guarded(

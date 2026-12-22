@@ -67,6 +67,7 @@ describe('files that would silently be left out', () => {
   it('accepts other files, directories without phase files, and one missing directory among several', async () => {
     await project.write('README.md', 'notes');
     await project.write('archive/old.sql', 'SELECT 1;');
+    await project.write(`._${A}`, 'not sql');
     const config = { ...project.config, migrationsDirs: ['migrations', 'services/auth'] };
     expect((await commandApply(config)).applied).toEqual([A]);
     expect(project.output).toContain('migrations directory not found: services/auth');

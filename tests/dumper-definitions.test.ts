@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { withoutInitialDrops } from '../src/executor.js';
 import { comparableSchema, normalizeMysqlSchema, normalizeSchema } from '../src/dumper.js';
 
 const FUNCTION = `CREATE FUNCTION public.f() RETURNS void
@@ -117,5 +118,33 @@ DELIMITER ;
 /*!50001 VIEW \`v\` AS select \`t\`.\`id\` AS \`id\` from \`t\` */;
 `);
     expect(normalizeMysqlSchema(MYSQL_TRIGGER + MYSQL_VIEW, false).match(/DEFINER=`dev`@`%`/g)).toHaveLength(2);
+  });
+});
+
+describe('the drops of a schema.sql that is restored', () => {
+  it.each([
+    'DROP TABLE IF EXISTS `users`;',
+    'DROP TABLE IF EXISTS users;',
+    'DROP TABLE IF EXISTS "users";',
+    'DROP TABLE IF EXISTS `app`.`users`;',
+    'DROP TABLE users;',
+    '  drop table if exists users ; -- recreate',
+    'DROP TABLE IF EXISTS `users`; /* recreate */',
+    '/*!40000 DROP TABLE IF EXISTS `users`*/;',
+    'DROP VIEW IF EXISTS users;',
+    'DROP TABLE IF EXISTS posts, users;',
+    'DROP TABLE IF EXISTS\n  `users`\n;',
+  ])('are left out: %s', (drop) => {
+    const restored = withoutInitialDrops(`${drop}\nCREATE TABLE users (id INT);\n`);
+    expect(restored).not.toMatch(/drop/i);
+    expect(restored).toContain('\nCREATE TABLE users (id INT);\n');
+  });
+
+  it('keeps the drop of the placeholder of a view, and the body of a trigger', () => {
+    const schema = normalizeMysqlSchema(MYSQL_TRIGGER + MYSQL_VIEW, true);
+    const full = schema.replace('/*!50001 CREATE VIEW', 'DROP TABLE IF EXISTS `v`;\n/*!50001 DROP VIEW IF EXISTS `v`*/;\n/*!50001 CREATE VIEW');
+    expect(withoutInitialDrops(full)).toBe(schema.replace('/*!50001 CREATE VIEW', '\n\n/*!50001 CREATE VIEW'));
+    const body = 'DELIMITER ;;\nCREATE PROCEDURE p() BEGIN\nDROP TABLE IF EXISTS work;\nEND;;\nDELIMITER ;\n';
+    expect(withoutInitialDrops(body)).toBe(body);
   });
 });

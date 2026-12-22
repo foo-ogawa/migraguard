@@ -34,6 +34,7 @@ function scanGroupDir(entries: string[]): { phases: ParsedPhaseFile[]; others: s
   const phases: ParsedPhaseFile[] = [];
   const others: string[] = [];
   for (const entry of entries) {
+    if (entry.startsWith('.')) continue;
     const parsed = parsePhaseFileName(entry);
     if (parsed) phases.push(parsed);
     else if (entry.endsWith('.sql')) others.push(entry);
@@ -61,6 +62,7 @@ async function scanOneDir(
   const files: MigrationFile[] = [];
   const invalid: string[] = [];
   for (const entry of entries) {
+    if (entry.startsWith('.')) continue; // written by the system, like the ._ files of macOS
     const entryPath = resolve(dirPath, entry);
 
     if (entry.endsWith('.sql')) {

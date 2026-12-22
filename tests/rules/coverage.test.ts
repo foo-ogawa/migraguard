@@ -61,6 +61,13 @@ describe('rules as they are described', () => {
     expect(await violated(`${SET}${alter}${RESET}`)).toEqual([]);
   });
 
+  it('require-reset-timeouts leaves SET LOCAL alone', async () => {
+    const local = "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '5s'; ALTER TABLE t ADD COLUMN IF NOT EXISTS x INT;";
+    expect(await violated(`DO $$ BEGIN ${local} END $$;`)).toEqual([]);
+    expect(await violated(`BEGIN; ${local} COMMIT;`)).toEqual([]);
+    expect(await violated(`DO $$ BEGIN ${local.replaceAll('LOCAL ', '')} END $$;`)).toEqual(['require-reset-timeouts']);
+  });
+
   it('ban-drop-cascade covers ALTER TABLE', async () => {
     expect(await violated(`${SET}ALTER TABLE t DROP CONSTRAINT IF EXISTS c CASCADE;${RESET}`)).toEqual(['ban-drop-cascade']);
     expect(await violated(`${SET}ALTER TABLE t DROP COLUMN IF EXISTS c CASCADE;${RESET}`)).toEqual(['ban-drop-cascade', 'ban-drop-column']);

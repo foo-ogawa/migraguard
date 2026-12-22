@@ -13,7 +13,7 @@
 
 | 失敗に変わる条件 | 確かめ方 | 直し方 |
 |---|---|---|
-| `migrationsDirs` のフォルダに、命名規則に合わない `.sql` がある（seed や補助の SQL、`20260510__x.sql` のような時刻の無い名前、ハイフンを含む名前）。Migration Group の中の phase 以外の `.sql`、phase のファイルを持つ命名規則に合わないフォルダも同じ | `migraguard check`（該当するファイルを全て表示します） | migration でない SQL は別のフォルダに移す。migration なら名前を直す。従来は適用されていないため、適用してよい内容かを先に確認する |
+| `migrationsDirs` のフォルダに、命名規則に合わない `.sql` がある（seed や補助の SQL、`20260510__x.sql` のような時刻の無い名前、ハイフンを含む名前）。「.」で始まるファイルは対象外。Migration Group の中の phase 以外の `.sql`、phase のファイルを持つ命名規則に合わないフォルダも同じ | `migraguard check`（該当するファイルを全て表示します） | migration でない SQL は別のフォルダに移す。migration なら名前を直す。従来は適用されていないため、適用してよい内容かを先に確認する |
 | `migrationsDirs` のフォルダが 1 つも存在しない | `migraguard check` | 設定のパスを直すか、フォルダを作る |
 | 別々の `migrationsDirs` に同じ名前のファイルがある | `migraguard check` | 片方の名前を変える。従来は片方が適用されず、もう片方が 2 回適用されていたため、DB の状態を確認する |
 | DAG で、`depends-on`・`dependencies` が存在しないファイルを指す | `migraguard deps` | 名前を直す。`baseline` で `schema.sql` に移したファイルを指す場合は `baseline` と書く |

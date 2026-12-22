@@ -22,6 +22,7 @@ export const requireResetTimeouts: LintRule = {
           }
           return;
         }
+        if (node.is_local) return; // SET LOCAL ends with the transaction.
         if (name === 'lock_timeout') lockTimeoutSet = true;
         if (name === 'statement_timeout') stmtTimeoutSet = true;
       },
